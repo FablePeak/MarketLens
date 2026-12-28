@@ -15,7 +15,7 @@ User: USDCAD (FXCM) shows "—" for Chg and Chg% in the live watchlist. Page onl
 - Test: "on a Monday the reference covers the quote…" in `tests/watchlist/dailyChange.test.ts`.
 - Deploy: the repository moved to `FablePeak/MarketLens` and Vercel built none of the pushes after that (`260a8807`, `683de670`); live stayed on
   `7f310cf9`. The cause: the Vercel GitHub App was not installed on the FablePeak organization. The user installed it on 2026-12-28 at 23:52 (VN); pushes from before that are never built. A push is live only when the commit has a Vercel deployment.
-- Next: look at USDCAD's Chg on production once the deployment is there.
+- Production after the Vercel deploy of 9d97576a (2026-12-28 23:55 VN): USDCAD (FXCM) shows +0.00183 (+0.13%) at 1.43656 in symbol details and the page title, measured from 1.43473. Nothing left to do.
 
 ## Replay panel in a low window, the emoji list scrolls smoothly (2026-12-23)
 
