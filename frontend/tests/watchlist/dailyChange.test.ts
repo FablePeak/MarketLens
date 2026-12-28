@@ -61,6 +61,24 @@ test("the reference expires once a newer daily bar has finished", () => {
   assert.equal(referenceCoversQuote(reference, THU + DAY), false);
 });
 
+test("on a Monday the reference covers the quote until Monday's bar finishes", () => {
+  // FXCM USDCAD, read from production on Monday 2026-12-28: days open at 22:00 UTC.
+  const at = (day: number, hour: number) => Date.UTC(2026, 11, day, hour) / 1000;
+  const usdcad = [
+    { time: at(23, 22), close: 1.43411 },
+    { time: at(24, 22), close: 1.43473 },
+    { time: at(27, 22), close: 1.43561 },
+  ];
+  const monday = at(28, 9);
+  const reference = dailyChangeReference(usdcad, monday)!;
+  assert.equal(reference.prevClose, 1.43473);
+  assert.equal(reference.validUntil, at(28, 22));
+  assert.equal(referenceCoversQuote(reference, monday), true);
+  assert.equal(referenceCoversQuote(reference, at(28, 22)), false);
+  // Without Monday's bar nothing proves that Friday's is the previous one: ask again.
+  assert.equal(referenceCoversQuote(dailyChangeReference(usdcad.slice(0, 2), monday)!, monday), false);
+});
+
 test("unknown reference leaves change unknown instead of zero", () => {
   const filled = withDailyChange(quote(1, 1), null);
   assert.ok(Number.isNaN(filled.change));

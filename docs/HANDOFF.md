@@ -1,6 +1,19 @@
 # Handoff
 
-Last updated: 2026-12-23.
+Last updated: 2026-12-28.
+
+## Chg of FXCM symbols on Mondays (2026-12-28)
+
+User: USDCAD (FXCM) shows "—" for Chg and Chg% in the live watchlist. Page only, no backend change.
+
+- Cause: feeds without `dailySessionFor` (all but MT5) take the previous close from their 1D bars, and that reference expired two days after the bar's
+  open. Friday's bar was too old for every Monday quote, so all FXCM symbols had no change until Monday's bar closed; the same after a holiday.
+- Fix: `dailyChangeReference` keeps the close until the bar that follows it finishes. Without that bar in the window it still asks again.
+- Read with production's bars on 2026-12-28: USDCAD, EURUSD, USDJPY, GBPUSD, XAUUSD and SPX500 all failed before; 1D and 1H bars give the same close.
+- Same day, not a fault: FXCM quoted a few ticks on 25 December (USDCAD 5m, jumps of 13 pips). The chart draws what the backend sends. The user chose
+  to keep those bars, so USDCAD's change is measured from that day's close (1.43473), not from 24 December's (1.43411).
+- Test: "on a Monday the reference covers the quote…" in `tests/watchlist/dailyChange.test.ts`.
+- Next: nothing open here.
 
 ## Replay panel in a low window, the emoji list scrolls smoothly (2026-12-23)
 

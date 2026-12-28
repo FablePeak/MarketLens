@@ -579,6 +579,13 @@ Key files: `frontend/src/store/marketDataStore.ts`,
 - Where: `dailyChange.ts`, `MarketDataService.ts`, `tests/watchlist/dailyChange.test.ts`.
   Added: 2026-12-03, sharpened 2026-12-11.
 
+### Let a daily reference expire with the next bar, not after a fixed number of days
+- Symptom: every FXCM symbol showed "—" for Chg and Chg% on a Monday.
+- Cause: `dailyChangeReference` was valid until its bar's open plus two days. Over a weekend or holiday the next bar opens later, so
+  Friday's close never covered a Monday quote and was requested again every 30 s.
+- Do: take the end from the bar that follows in the window. Test daily logic with a Monday and a holiday, not only with consecutive days.
+- Where: `dailyChange.ts`, `tests/watchlist/dailyChange.test.ts`. Added: 2026-12-28.
+
 ### Read the running bar with `refresh=true`; a plain window keeps its first snapshot
 - Symptom: today's volume in the symbol details stood still for up to an hour (FXCM 1H: 269 against 4,985; USDJPYm 33
   against 1,126). Seen only on production with real data.

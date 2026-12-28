@@ -4,6 +4,11 @@ All notable changes to the MarketLens. Dates are UTC.
 
 ## [Unreleased]
 
+### Fix - Chg of FXCM symbols on Mondays (2026-12-28)
+
+- Watchlist and symbol details show the daily change on Mondays and after holidays for feeds whose previous close comes from 1D bars.
+- Files Modified: `services/market-data/dailyChange.ts`, `tests/watchlist/dailyChange.test.ts`.
+
 ### Fix - Replay panel in a low window, the emoji list scrolls smoothly (2026-12-23)
 
 - The bottom panel always leaves 380 px to the chart; the favourites toolbar stands above an open panel. Both chosen sizes are kept.

@@ -39,7 +39,12 @@ export function quoteTimeSeconds(quote: Pick<MarketQuote, "timestamp">): number 
   return quote.timestamp >= 100_000_000_000 ? quote.timestamp / 1000 : quote.timestamp;
 }
 
-/** Resolve the previous-session close for a quote printed at `quoteTime` (sec). */
+/**
+ * Resolve the previous-session close for a quote printed at `quoteTime` (sec).
+ * It holds until the bar after it finishes. On a Monday or after a holiday that
+ * bar opened days later, so its own time counts; only a window that does not
+ * have it yet falls back to the next day.
+ */
 export function dailyChangeReference(
   dailyBars: readonly Pick<MarketCandle, "time" | "close">[],
   quoteTime: number,
@@ -51,10 +56,15 @@ export function dailyChangeReference(
     if (!best || bar.time > best.time) best = bar;
   }
   if (!best) return null;
+  let following = best.time + DAY_SECONDS;
+  for (const bar of dailyBars) {
+    // Newer than the newest finished bar: the one running at the quote.
+    if (bar.time > best.time && bar.time <= quoteTime) following = bar.time;
+  }
   return {
     prevClose: best.close,
     barTime: best.time,
-    validUntil: best.time + 2 * DAY_SECONDS,
+    validUntil: following + DAY_SECONDS,
   };
 }
 

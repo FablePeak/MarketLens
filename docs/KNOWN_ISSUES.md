@@ -1,6 +1,6 @@
 # Known issues
 
-Last updated: 2026-12-22.
+Last updated: 2026-12-28.
 
 ## Limitations
 
@@ -18,6 +18,8 @@ Last updated: 2026-12-22.
   where 2H/4H bars start at 09:30 New York; that choice is not built.
 - FXCM prices (2026-12-22): 0.6 pip below TradingView's FX: symbols on every bar (0.3 before): the demo account's mark-up. Not corrected,
   a constant added to prices would be invented. A week whose Monday is a holiday opens on Sunday, TradingView's with its first day.
+- FXCM forex on 25 December (2026-12-28): the feed quotes a few ticks although its market is closed, so charts have thin bars that day and
+  indicators follow them. Kept by user decision; the countdown and "Market closed" do count the day as closed.
 - Replay sessions created before 2026-12-22 keep their UTC bars (forex 4H, weeks from Monday); new ones have the chart's bars.
 - Dialogs (2026-12-22): one cannot be dragged past the window's edge, TradingView's can.
 - Price badges (2026-12-22): labels the chart library draws itself (trade level price lines) are not
