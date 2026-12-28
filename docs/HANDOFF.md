@@ -13,7 +13,9 @@ User: USDCAD (FXCM) shows "—" for Chg and Chg% in the live watchlist. Page onl
 - Same day, not a fault: FXCM quoted a few ticks on 25 December (USDCAD 5m, jumps of 13 pips). The chart draws what the backend sends. The user chose
   to keep those bars, so USDCAD's change is measured from that day's close (1.43473), not from 24 December's (1.43411).
 - Test: "on a Monday the reference covers the quote…" in `tests/watchlist/dailyChange.test.ts`.
-- Next: nothing open here.
+- Deploy: the repository moved to `FablePeak/MarketLens` and Vercel built none of the pushes after that (`260a8807`, `683de670`); live stayed on
+  `7f310cf9`. The user connected the project to the new repository on 2026-12-28. A push is live only when the commit has a Vercel deployment.
+- Next: look at USDCAD's Chg on production once the deployment is there.
 
 ## Replay panel in a low window, the emoji list scrolls smoothly (2026-12-23)
 
