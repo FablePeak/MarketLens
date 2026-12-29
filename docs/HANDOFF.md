@@ -22,6 +22,8 @@ Page only, no backend change.
 - `chartLayoutWorkspace.spec.ts` and one test of `symbolDetails.spec.ts` failed on live quotes of the dev server's feeds; they have their own market now.
 - Checked: 1,644 unit tests, lint, types, build, the browser suite on the dev server without the two benchmarks, the resume specs five times, the opt-in range specs on a build.
   Three of those fail, on production's old page too: see NEXT_TASKS (`dateRangeSymbol`, `dateRangeSequence`).
+- Production after the Vercel deploy of 8448c988 (2026-12-29 22:43 VN), the same measurement with a hidden tab: bars and RSI complete in the first new picture
+  9 ms after the return; 5m, 1m and two watchlist symbols each in one step about 150 ms after the click. CI passed, 9 live specs passed. Nothing left to do.
 
 ## Chg of FXCM symbols on Mondays (2026-12-28)
 
