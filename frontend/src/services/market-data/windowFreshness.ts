@@ -42,6 +42,12 @@ export function noteWindowUnreadable(symbol: string, timeframe: Timeframe, now =
   failures.set(windowKey(symbol, timeframe), now);
 }
 
+/** Whether a read failed a moment ago and none succeeded since. */
+export function windowUnreadable(symbol: string, timeframe: Timeframe, now = Date.now()): boolean {
+  const failedAt = failures.get(windowKey(symbol, timeframe));
+  return failedAt !== undefined && now - failedAt < UNREADABLE_MS;
+}
+
 /** Time since the last successful read, null when there was none. */
 export function windowUnreadMs(symbol: string, timeframe: Timeframe, now = Date.now()): number | null {
   const read = reads.get(windowKey(symbol, timeframe));
@@ -56,8 +62,7 @@ export function windowRefreshedWithin(symbol: string, timeframe: Timeframe, ms: 
 
 /** Whether bars may be missing from the stored window: a bar began since it was read, or it is too old. */
 export function windowMayMissBars(symbol: string, timeframe: Timeframe, now = Date.now()): boolean {
-  const failedAt = failures.get(windowKey(symbol, timeframe));
-  if (failedAt !== undefined && now - failedAt < UNREADABLE_MS) return false;
+  if (windowUnreadable(symbol, timeframe, now)) return false;
   const read = reads.get(windowKey(symbol, timeframe));
   if (!read) return true;
   // The chart's own window is polled: allow it two polls (1W and 1M are read every five minutes).

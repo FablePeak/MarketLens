@@ -1,9 +1,15 @@
 # Next tasks
 
-Last updated: 2026-12-29.
+Last updated: 2026-12-30.
 
 ## Immediate (P0)
 
+- FXCM is down (2026-12-29 14:28 VN): its login server refuses connections. Look at `/api/v1/fxcm/history?symbol=EURUSD&timeframe=1m&limit=5&refresh=true`; if FXCM
+  works again elsewhere (Trading Station) and the sidecar still cannot log in, test `www.fxcorporate.com` from the production computer. - Low
+- Redeploy the backend once: the FXCM login error then no longer carries the account's login (2026-12-30). - Low
+- `chartStaleReturn.spec.ts` "a hidden chart follows the market" gets 900 bars instead of 901 on a busy computer (2026-12-30), before that day's change too.
+  Probably `CATCH_UP_WAIT_MS` (1.5 s), which a hidden chart needs not keep: nobody waits for it. - Low
+- Watchlist rows of a feed that is down look live (2026-12-30): the last quote stands without a sign. - Low
 - Floating favourites over an open bottom panel (2026-12-23): ours moves up; look once what TradingView does. - Low
 - Symbol details (2026-12-22): two devices were tested with a fake sign-in against the real merge code of the backend;
   still try it once with a real account on production. - Low

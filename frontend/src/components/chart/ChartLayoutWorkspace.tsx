@@ -49,7 +49,7 @@ import { fmtPrice } from "@/utils/format";
 import type { Candle, IndicatorConfig } from "@/types";
 import { selectIndicatorsForChart } from "./indicators/indicatorChartScope";
 import { AlertOverlay } from "./AlertOverlay";
-import { ChartArea } from "./ChartArea";
+import { ChartArea, NoLiveDataBadge } from "./ChartArea";
 import { InvalidSymbolNotice, useInvalidChartSymbol } from "./InvalidSymbolNotice";
 import { DrawingPreviewLayer } from "./DrawingPreviewLayer";
 import { PriceChart } from "./PriceChart";
@@ -71,6 +71,8 @@ const EMPTY_INDICATORS: IndicatorConfig[] = [];
 /** Other panes re-read MT5 rates at half the active chart's cadence (ticks move them meanwhile). */
 const PANE_MT5_REFRESH_FACTOR = 2;
 const PANE_MT5_MIN_REFRESH_MS = 10_000;
+/** Failed refreshes in a row after which a pane says that its bars are not current. */
+const PANE_NOT_CURRENT_AFTER_FAILURES = 2;
 
 // MT5 serves history through one bridge slot. Serializing read-only pane loads
 // avoids filling the backend's request queue when a saved 2x2 layout restores
@@ -525,7 +527,7 @@ function ChartPreviewPane({
     [activeDrawingRevision, drawingLayoutId, pane.id, pane.symbol],
   );
   const shownIndicators = active ? EMPTY_INDICATORS : indicators;
-  const { candles, loading } = usePaneMarketData(
+  const { candles, loading, outdated } = usePaneMarketData(
     pane,
     !replayOwnsPane,
     !active && !replayOwnsPane,
@@ -601,6 +603,7 @@ function ChartPreviewPane({
               <strong className="text-xs text-ink">{pane.symbol || "Chart"}</strong>
               {market?.exchange && <span>· {market.exchange}</span>}
               <span>· {pane.timeframe}</span>
+              {outdated && !replayOwnsPane && <NoLiveDataBadge />}
             </div>
             {last && (
               <div className={last.close >= last.open ? "text-bull" : "text-bear"}>
@@ -647,6 +650,8 @@ function usePaneMarketData(
 ): {
   candles: Candle[];
   loading: boolean;
+  /** The feed fails: the bars are the last there are. */
+  outdated: boolean;
 } {
   // The MT5 catalog is populated asynchronously. Subscribe to its size so a
   // preview that mounted during the cold-start window retries once symbols are
@@ -657,6 +662,8 @@ function usePaneMarketData(
     pane.symbol, pane.timeframe, enabled && recoverHistory && workspaceVisible ? indicators : null,
   ) as Candle[];
   const [loading, setLoading] = useState(false);
+  const [outdatedKey, setOutdatedKey] = useState<string | null>(null);
+  const paneKey = `${pane.symbol}:${pane.timeframe}`;
 
   useEffect(() => {
     if (!enabled) return;
@@ -721,6 +728,12 @@ function usePaneMarketData(
           getMarketDataService().applyStreamedPrice(pane.symbol, pane.timeframe);
           setLoading(false);
         },
+        publishOutdated: (candles) => {
+          if (controller.signal.aborted) return;
+          marketData.setCandles(pane.symbol, pane.timeframe, candles);
+          setOutdatedKey(paneKey);
+          setLoading(false);
+        },
         onRetry: (error) => {
           if (loggedFailure || controller.signal.aborted) return;
           loggedFailure = true;
@@ -778,6 +791,7 @@ function usePaneMarketData(
     pane.slot,
     pane.symbol,
     pane.timeframe,
+    paneKey,
     recoverHistory,
     workspaceVisible,
   ]);
@@ -793,6 +807,7 @@ function usePaneMarketData(
     if (!isBackendFeed(getMarketSymbol(pane.symbol)?.provider)) return;
     const controller = new AbortController();
     let inFlight = false;
+    let failures = 0;
     const refresh = () => {
       if (inFlight || document.visibilityState !== "visible") return;
       const marketData = getMarketDataState();
@@ -809,8 +824,14 @@ function usePaneMarketData(
       void enqueuePaneHistory(controller.signal, () =>
         refreshFeedLatestBars(pane.symbol, pane.timeframe, { signal: controller.signal }),
       )
+        .then(() => {
+          failures = 0;
+          setOutdatedKey(null);
+        })
         .catch((error: unknown) => {
           if (controller.signal.aborted || isAbortError(error)) return;
+          failures += 1;
+          if (failures >= PANE_NOT_CURRENT_AFTER_FAILURES) setOutdatedKey(paneKey);
           const message = error instanceof Error ? error.message : String(error);
           getDefaultStore().set(
             logAtom,
@@ -839,6 +860,7 @@ function usePaneMarketData(
     pane.initialized,
     pane.symbol,
     pane.timeframe,
+    paneKey,
     recoverHistory,
     workspaceVisible,
   ]);
@@ -846,5 +868,6 @@ function usePaneMarketData(
   return {
     candles: workspaceVisible ? candles : [],
     loading: workspaceVisible && loading,
+    outdated: outdatedKey === paneKey,
   };
 }

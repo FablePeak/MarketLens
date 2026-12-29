@@ -863,7 +863,7 @@ export const resolvedChartTimeZoneAtom = atom<string>((get) => {
 });
 export const candlesAtom = atom<Candle[]>([]);
 export const loadingAtom = atom<boolean>(false);
-/** The active chart's failed history load (`useMarketData`); null once candles load. */
+/** Why the active chart has no bars, or none of now (`useMarketData`); null once its window is current. */
 export const historyLoadErrorAtom = atom<ChartHistoryLoadError | null>(null);
 export const drawingsAtom = atom<Drawing[]>([]);
 export const drawingLayoutIdAtom = atom<string>(DEFAULT_DRAWING_LAYOUT_ID);

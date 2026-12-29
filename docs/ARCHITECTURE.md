@@ -389,7 +389,9 @@ is held and redrawn through the same gate once a minute.
 A series the browser does not hold yet loads through `loadLatestWindow`
 (`services/market-data/latestWindowLoader.ts`): the Go API answers a cold read with a
 small seed plus `refreshPending` and fills the full window in the background; the loader
-polls and paints once, complete. MT5 builds every timeframe from M1 history, which the
+polls and paints once, complete. A feed that is down answers its old window as pending too: after 1.5 s the loader
+asks with `refresh=true`, and when that fails it hands the old bars to `publishOutdated`. The chart shows them with "No live
+data, retrying" (`historyLoadErrorAtom` -> `chartDataNotice` "outdated"), and the latest-bars refresh takes over. MT5 builds every timeframe from M1 history, which the
 terminal downloads on a symbol's first read and keeps on disk, so a cold 1M read is slow
 (~8 s for 60 bars) and the same read once warm is instant on every timeframe. The Go API
 therefore warms symbols in the background (`internal/brokerfeed/warmer.go`,

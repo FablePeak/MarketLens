@@ -11,7 +11,7 @@ export interface FreshnessSnapshot {
 }
 
 /** Whether a latest-window feed snapshot (MT5, Binance) contains the current bar. */
-function isCurrentHistorySnapshot(snapshot: FreshnessSnapshot): boolean {
+export function isCurrentHistorySnapshot(snapshot: FreshnessSnapshot): boolean {
   if (snapshot.lastError || snapshot.stale || snapshot.refreshExhausted) return false;
   if (snapshot.freshnessKnown === true) {
     return (
@@ -40,6 +40,16 @@ export function isAuthoritativeHistorySnapshot(snapshot: FreshnessSnapshot): boo
  */
 export function canPublishHistoryPage(snapshot: FreshnessSnapshot): boolean {
   return isAuthoritativeHistorySnapshot(snapshot);
+}
+
+/**
+ * The words of a failed history read for the chart. A broker's SDK names the
+ * address it asked, with the login of the server's account in it (FXCM:
+ * `object='/Hosts.jsp?...&LN=<login>'`); viewers must not see that.
+ */
+export function historyErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return message.replace(/\s*object='[^']*'/g, "").trim() || "The market data server is not reachable.";
 }
 
 export function historyFreshnessError(

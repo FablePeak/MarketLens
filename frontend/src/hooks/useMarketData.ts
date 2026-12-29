@@ -38,6 +38,7 @@ import {
   refreshFeedLatestBars,
 } from "@/services/market-data/latestBars";
 import { loadLatestWindow } from "@/services/market-data/latestWindowLoader";
+import { historyErrorMessage } from "@/services/market-data/historyFreshness";
 import { windowRefreshedWithin } from "@/services/market-data/windowFreshness";
 import { claimChartHistoryPrefetch, isHistoryStart, whenChartWindowReady } from "@/services/market-data/chartHistoryPrefetch";
 import { indicatorContextBars } from "@/services/indicatorRuntimePolicy";
@@ -86,8 +87,10 @@ function favoriteTimeframesForPrefetch(): Timeframe[] {
   );
   return saved.length > 0 ? saved : DEFAULT_FAVORITE_TIMEFRAMES;
 }
-/** Retries of a failed periodic refresh while the series is already on screen. */
-const ACTIVE_REFRESH_RETRY_DELAYS_MS = [1_000, 3_000] as const;
+/** Retries of a failed periodic refresh while the series is already on screen; the last value repeats. */
+const ACTIVE_REFRESH_RETRY_DELAYS_MS = [1_000, 3_000, 10_000] as const;
+/** Failed refreshes in a row after which the chart says that its bars are not current. */
+const NOT_CURRENT_AFTER_FAILURES = 3;
 /** Older-history pages a date-range shortcut may request (All, 5Y, ...). */
 const HISTORY_FROM_MAX_PAGES = 20;
 const HISTORY_FROM_MAX_RETRIES = 3;
@@ -106,11 +109,6 @@ export interface LoadedGoToHistory {
   resolvedTime: number;
 }
 
-function historyErrorMessage(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error ?? "");
-  return message.trim() || "The market data server is not reachable.";
-}
-
 function isAbortError(error: unknown): boolean {
   if (!error) return false;
   if (error instanceof DOMException) return error.name === "AbortError";
@@ -120,11 +118,15 @@ function isAbortError(error: unknown): boolean {
 /**
  * The active chart's latest-bars poller, kept outside the hook because the
  * React Compiler cannot lower its try/finally. `refresh` merges the latest
- * bars and retries a failure on ACTIVE_REFRESH_RETRY_DELAYS_MS; `dispose`
+ * bars and retries a failure on ACTIVE_REFRESH_RETRY_DELAYS_MS; `onState` gets
+ * null after each success and the error once the feed keeps failing; `dispose`
  * stops it.
  */
-function createLatestBarsRefresher(symbol: string, timeframe: Timeframe, feedLabel: string) {
+function createLatestBarsRefresher(
+  symbol: string, timeframe: Timeframe, feedLabel: string, onState: (error: unknown) => void,
+) {
   let cancelled = false;
+  let failures = 0;
   let inFlight = false;
   let needsFullWindow = false;
   let activeController: AbortController | null = null;
@@ -151,6 +153,8 @@ function createLatestBarsRefresher(symbol: string, timeframe: Timeframe, feedLab
       if (cancelled) return;
       needsFullWindow = false;
       retryAttempt = 0;
+      failures = 0;
+      onState(null);
       if (retryTimer !== null) {
         window.clearTimeout(retryTimer);
         retryTimer = null;
@@ -160,12 +164,15 @@ function createLatestBarsRefresher(symbol: string, timeframe: Timeframe, feedLab
       if (cancelled) return;
       const message = err instanceof Error ? err.message : String(err);
       getDefaultStore().set(logAtom, "warn", `${feedLabel} latest bars refresh failed for ${symbol} ${timeframe}: ${message}`);
-      if (retryAttempt < ACTIVE_REFRESH_RETRY_DELAYS_MS.length && retryTimer === null) {
-        const retryDelay = ACTIVE_REFRESH_RETRY_DELAYS_MS[retryAttempt];
+      failures += 1;
+      if (failures >= NOT_CURRENT_AFTER_FAILURES) onState(err);
+      if (retryTimer === null) {
+        const retryDelay = ACTIVE_REFRESH_RETRY_DELAYS_MS[Math.min(retryAttempt, ACTIVE_REFRESH_RETRY_DELAYS_MS.length - 1)];
         retryAttempt += 1;
         retryTimer = window.setTimeout(() => {
           retryTimer = null;
-          void refreshLatestBars();
+          // A hidden chart reads again when it is seen (scheduleVisibleHistoryRefresh).
+          if (!document.hidden) void refreshLatestBars();
         }, retryDelay);
       }
     } finally {
@@ -482,6 +489,17 @@ export function useMarketData({ enabled = true }: { enabled?: boolean } = {}) {
             setLoading(false);
             setHistoryError(null);
           },
+          publishOutdated: (candles, error) => {
+            if (cancelled || activeSelectionRef.current !== key) return;
+            // No streamed price on top: the last quote may be much newer than the last bar.
+            const store = getMarketDataState();
+            store.selectMarket(symbol, timeframe);
+            store.setCandles(symbol, timeframe, candles);
+            setCandles(store.getCandles(symbol, timeframe) as Candle[]);
+            setHistoryReadyKey(key);
+            setLoading(false);
+            setHistoryError({ key, message: historyErrorMessage(error), retrying: true });
+          },
           onRetry: (error, failures) => {
             if (cancelled) return;
             // The loader retries until it gets the window; the chart says why
@@ -666,7 +684,12 @@ export function useMarketData({ enabled = true }: { enabled?: boolean } = {}) {
     }
     const feedLabel = backendFeedLabel(meta.provider);
 
-    const refresher = createLatestBarsRefresher(symbol, timeframe, feedLabel);
+    const refresher = createLatestBarsRefresher(symbol, timeframe, feedLabel, (error) => {
+      setHistoryError((current) => {
+        if (error) return { key: activeKey, message: historyErrorMessage(error), retrying: true };
+        return current?.key === activeKey ? null : current;
+      });
+    });
     const selection = { symbol, timeframe, at: performance.now() };
     const delay = latestBarsInitialDelayMs(previousRefreshSelection.current, selection, cachedSelection.current === activeKey);
     previousRefreshSelection.current = selection;
@@ -683,7 +706,7 @@ export function useMarketData({ enabled = true }: { enabled?: boolean } = {}) {
       refresher.dispose();
       stopPolling();
     };
-  }, [activeKey, enabled, historyCompleteKey, symbol, timeframe]);
+  }, [activeKey, enabled, historyCompleteKey, setHistoryError, symbol, timeframe]);
 
   // ---- Repair short realtime gaps without a full page refresh ----
   useEffect(() => {

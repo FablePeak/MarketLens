@@ -29,6 +29,8 @@ const PREFETCH_UNCLAIMED_MS = 20_000;
 interface ChartHistoryPrefetch {
   /** True once the window is in the store, false when the read failed or was dropped. */
   done: Promise<boolean>;
+  /** Resolves at the first failed read; the prefetch goes on trying in silence. */
+  failed: Promise<void>;
   controller: AbortController;
 }
 
@@ -162,9 +164,12 @@ export function prefetchChartHistory(symbol: string, timeframe: Timeframe, conte
   if (getMarketDataState().getCandles(symbol, timeframe).length > 0) return;
   performance.mark?.("marketlens:chart:prefetch-start", { detail: { symbol, timeframe } });
   const controller = new AbortController();
+  let noteFailure = () => {};
+  const failed = new Promise<void>((resolve) => { noteFailure = resolve; });
   const done = loadLatestWindow(symbol, timeframe, {
     signal: controller.signal,
     contextBars,
+    onRetry: () => noteFailure(),
     publish: (candles, requestedAt) => {
       getMarketDataState().setCandles(symbol, timeframe, candles);
       getMarketDataService().applyStreamedPrice(symbol, timeframe);
@@ -180,7 +185,7 @@ export function prefetchChartHistory(symbol: string, timeframe: Timeframe, conte
     prefetches.delete(key);
     controller.abort();
   }, PREFETCH_UNCLAIMED_MS);
-  prefetches.set(key, { done, controller });
+  prefetches.set(key, { done, failed, controller });
   void done.finally(() => {
     clearTimeout(unclaimed);
     if (prefetches.get(key)?.controller === controller) prefetches.delete(key);
@@ -190,7 +195,9 @@ export function prefetchChartHistory(symbol: string, timeframe: Timeframe, conte
 /**
  * The running prefetch of this series, handed to the chart once. `done`
  * resolves true when the window is in the store, false when the chart must
- * read it; `abort` stops it when the chart leaves the series first.
+ * read it: also at the first failure, because only the chart's own read says
+ * why it is empty and shows the bars the server still has. `abort` stops it
+ * when the chart leaves the series first.
  */
 export function claimChartHistoryPrefetch(
   symbol: string,
@@ -200,7 +207,12 @@ export function claimChartHistoryPrefetch(
   const prefetch = prefetches.get(key);
   if (!prefetch) return null;
   prefetches.delete(key);
-  return { done: prefetch.done, abort: () => prefetch.controller.abort() };
+  const abort = () => prefetch.controller.abort();
+  const givenUp = prefetch.failed.then(() => {
+    abort();
+    return false;
+  });
+  return { done: Promise.race([prefetch.done, givenUp]), abort };
 }
 
 /**

@@ -26,6 +26,18 @@ def rates(rows):
 
 
 class ConversionTests(unittest.TestCase):
+    def test_login_error_keeps_the_account_out(self):
+        # The text of 2026-12-29, when FXCM's login server refused connections.
+        error = RuntimeError(
+            "ORA-499: Unable to obtain station descriptor. HTTP request failed "
+            "object='/Hosts.jsp?ID=1&PN=Demo&SN=ForexConnect&MV=5&LN=D000000000&AT=PLAIN' errorCode=7"
+        )
+        self.assertEqual(
+            f.login_error(error),
+            "FXCM login failed: ORA-499: Unable to obtain station descriptor. HTTP request failed errorCode=7",
+        )
+        self.assertEqual(f.login_error(RuntimeError()), "FXCM login failed: RuntimeError")
+
     def test_symbol_name_drops_slash_and_spaces(self):
         self.assertEqual(f.symbol_name("EUR/USD"), "EURUSD")
         self.assertEqual(f.symbol_name("USOil"), "USOIL")

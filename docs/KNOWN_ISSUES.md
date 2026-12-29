@@ -1,9 +1,11 @@
 # Known issues
 
-Last updated: 2026-12-28.
+Last updated: 2026-12-30.
 
 ## Limitations
 
+- FXCM outages (2026-12-29): all FXCM symbols depend on FXCM's demo login server. While it is down charts show their last bars with "No live data, retrying",
+  symbols nobody opened before are empty, and alerts on FXCM symbols get no new prices meanwhile.
 - Symbol details (2026-12-22): volume is the feed's: ticks on MT5 and FXCM. TradingView's 30 day average for FXCM is
   higher because it counts Thursdays (41 of 300 EURUSD days) exactly twice; not copied, ours is what FXCM reports.
   Seasonals of US stocks differ by up to 0.8 points from TradingView's: the broker's price at the close is not the

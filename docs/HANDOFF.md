@@ -1,6 +1,27 @@
 # Handoff
 
-Last updated: 2026-12-29.
+Last updated: 2026-12-30.
+
+## USDCAD (FXCM) stood at "Loading market data": FXCM is down, and the chart did not say so (2026-12-30)
+
+User: the FXCM chart of USDCAD does not load. Two things, only the second is ours to fix.
+
+- FXCM's login server refuses connections. The sidecar on production answers "FXCM login failed: ORA-499 ... errorCode=7" for every symbol; the last quote is
+  from 2026-12-29 14:28 VN. From the developer's computer `www.fxcorporate.com` refuses port 80 and resets port 443 one round trip (~250 ms) after the TLS hello,
+  so the far end does it. (Broker web pages such as fxcm.com are reset after 4-10 ms there: that is the local network, another matter.) Not checked from a third
+  network. The sidecar tries to log in again at least once a minute (the default, `FXCM_RECONNECT_MAX_SECONDS`), so quotes come back without a restart. **Still down at 00:01 VN on 2026-12-30.**
+- The chart waited for ever although the API had 900 bars: a feed that is down answers `stale` + `refreshPending` to every ordinary read and gives the reason only to
+  `refresh=true`, which the loader never sent while a fill was "pending". And a read started ahead (F5, a pick in the watchlist) kept its failures to itself, so
+  symbols without any bar (EURUSD) stood at "Loading" too instead of showing the error.
+- Fix (page): after 1.5 s of such answers the loader asks with a refresh. When that fails (or takes 1.5 s) the chart shows the bars there are, with a red
+  "No live data, retrying" in the legend in place of the market status. The latest-bars refresh retries every 10 s at most and replaces the window when the feed is back.
+  The same sign comes when a feed goes down under an open chart (three failed refreshes in a row), and in the other panes of a layout.
+- Fix (sidecar, **needs a backend redeploy**): the login error no longer carries the account's login (`LN=...`), which the public API sends to everyone. The page cuts it out already.
+- Checked against production during the outage (dev server, production's API): USDCAD 1m with RSI shows 900 bars and the sign after 2.6 s, EURUSD says why it is empty.
+  114 windows of 38 healthy MT5 and Binance symbols: none would get the sign by mistake.
+- Tests: `tests/browser/chartFeedDown.spec.ts`, `tests/chart/latestWindowOutage.test.ts`, `test_login_error_keeps_the_account_out`.
+- Checked: 1,659 unit tests, 30 sidecar tests, lint, types, build, the browser specs of history loading, outages, tab return, layouts and symbol details.
+  The rest of the browser suite was not run. One of them fails now and then on a busy computer, on the old page too (NEXT_TASKS).
 
 ## The chart jumped after another tab and after a switch (2026-12-29)
 

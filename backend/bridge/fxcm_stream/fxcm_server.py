@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 import logging
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -144,6 +145,14 @@ load_env_files = feed_server.load_env_files
 # ---------------------------------------------------------------------------
 # Pure conversions (unit tested without the SDK)
 # ---------------------------------------------------------------------------
+
+
+def login_error(exc: Exception) -> str:
+    """Why a login failed, without the address the SDK asked: it carries the
+    account's login (``object='/Hosts.jsp?...&LN=<login>'``), and this text
+    reaches every browser as the feed's ``lastError``."""
+    text = re.sub(r"\s*object='[^']*'", "", str(exc)).strip()
+    return "FXCM login failed: " + (text or type(exc).__name__)
 
 
 def symbol_name(instrument: str) -> str:
@@ -385,7 +394,7 @@ class FxcmSession:
             try:
                 self._login()
             except Exception as exc:  # noqa: BLE001 - keep retrying.
-                self.last_error = "FXCM login failed: " + (str(exc) or type(exc).__name__)
+                self.last_error = login_error(exc)
                 LOG.warning("%s; retrying in %.0fs", self.last_error, delay)
                 self._logout()
                 if self._stop.wait(delay):

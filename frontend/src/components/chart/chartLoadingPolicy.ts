@@ -6,7 +6,7 @@ export interface ChartLoadingPolicyInput {
   candleCount: number;
 }
 
-/** Why the active chart has no candles: its history request failed. */
+/** Why the active chart has no candles, or only old ones: its history request failed. */
 export interface ChartHistoryLoadError {
   /** `symbol:timeframe` the failure belongs to. */
   key: string;
@@ -18,13 +18,15 @@ export interface ChartHistoryLoadError {
 export type ChartDataNotice =
   | { kind: "loading" }
   | { kind: "error"; message: string; retrying: boolean }
+  | { kind: "outdated" }
   | null;
 
 /**
  * What the empty chart shows: an error once its history request failed (the
  * market data server is down or answered an error), otherwise the loading
- * indicator while the first window loads. Neither ever blocks input
- * (`ChartDataNoticeView`); a chart with candles shows nothing.
+ * indicator while the first window loads. Neither ever blocks input. A chart
+ * with candles only says that they are not current ("outdated") while its feed
+ * fails: old prices must not pass for live ones.
  */
 export function chartDataNotice(
   input: ChartLoadingPolicyInput & {
@@ -33,8 +35,10 @@ export function chartDataNotice(
     historyError: ChartHistoryLoadError | null;
   },
 ): ChartDataNotice {
-  if (input.invalidSymbol || input.benchmark || input.candleCount > 0) return null;
-  if (!input.replayOwnsChart && input.historyError?.key === input.selectionKey) {
+  if (input.invalidSymbol || input.benchmark) return null;
+  const failed = !input.replayOwnsChart && input.historyError?.key === input.selectionKey;
+  if (input.candleCount > 0) return failed ? { kind: "outdated" } : null;
+  if (failed && input.historyError) {
     return {
       kind: "error",
       message: input.historyError.message,

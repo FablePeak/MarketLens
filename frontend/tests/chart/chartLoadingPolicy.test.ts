@@ -51,8 +51,11 @@ test("a failed history load replaces the endless loading indicator with an error
     chartDataNotice({ ...base, historyError: { ...historyError, key: "XAUUSD:1h" } }),
     { kind: "loading" },
   );
-  // Candles, an invalid symbol or a benchmark: nothing over the chart.
-  assert.equal(chartDataNotice({ ...base, historyError, candleCount: 10 }), null);
+  // Old candles of a failing feed must not pass for live ones.
+  assert.deepEqual(chartDataNotice({ ...base, historyError, candleCount: 10 }), { kind: "outdated" });
+  assert.equal(chartDataNotice({ ...base, historyError, candleCount: 10, replayOwnsChart: true }), null);
+  assert.equal(chartDataNotice({ ...base, candleCount: 10 }), null);
+  // An invalid symbol or a benchmark: nothing over the chart.
   assert.equal(chartDataNotice({ ...base, historyError, invalidSymbol: true }), null);
   assert.equal(chartDataNotice({ ...base, historyError, benchmark: true }), null);
   // A failed non-retrying load that finished loading still explains the empty chart.

@@ -78,6 +78,22 @@ function MarketStatusBadge({ open }: { open: boolean }) {
   );
 }
 
+/** In place of the market status while the feed fails: the chart shows the last bars there are. */
+export function NoLiveDataBadge() {
+  return (
+    <span
+      role="status"
+      data-chart-no-live-data
+      className="flex h-[18px] items-center self-center whitespace-nowrap rounded-full bg-[rgb(247_82_95/20%)] pl-0.5 pr-1.5 text-[12px] leading-4 text-[#f7525f]"
+    >
+      <span className="flex h-[18px] w-[18px] items-center justify-center">
+        <span className="h-2 w-2 rounded-full bg-current" />
+      </span>
+      <span className="ml-0.5">No live data, retrying</span>
+    </span>
+  );
+}
+
 /** The bar before `time` (binary search; candles are sorted by time). */
 function previousCandle(candles: readonly Candle[], time: number): Candle | undefined {
   let lo = 0;
@@ -97,6 +113,7 @@ const ChartHud = memo(function ChartHud({
   timeframe,
   precision,
   candles,
+  outdated,
   ref,
 }: {
   symbol: string;
@@ -104,6 +121,7 @@ const ChartHud = memo(function ChartHud({
   timeframe: string;
   precision: number;
   candles: readonly Candle[];
+  outdated: boolean;
   ref?: Ref<HTMLDivElement>;
 }) {
   const crosshair = useAtomValue(crosshairAtom);
@@ -140,7 +158,9 @@ const ChartHud = memo(function ChartHud({
         <span>{legendIntervalLabel(timeframe)}</span>
         {exchange && <span>·</span>}
         {exchange && <span>{exchange}</span>}
-        {session && session.state !== "unknown" && <MarketStatusBadge open={session.state === "open"} />}
+        {outdated
+          ? <NoLiveDataBadge />
+          : session && session.state !== "unknown" && <MarketStatusBadge open={session.state === "open"} />}
       </div>
       {legend && (
         <div
@@ -418,6 +438,7 @@ export function ChartArea({
         timeframe={timeframe}
         precision={precision}
         candles={displayedCandles}
+        outdated={dataNotice?.kind === "outdated"}
       />
 
       {/* Current-price marker is rendered inside PriceChart so it can track the price scale. */}

@@ -77,6 +77,8 @@ export interface HistoryPageResult {
   lastBarTime?: number;
   minimumFreshBarTime?: number;
   refreshExhausted?: boolean;
+  /** The feed failed; `candles` are the ones the server still has. */
+  lastError?: string;
 }
 
 export class HistoricalDataService {
@@ -284,6 +286,7 @@ export class HistoricalDataService {
       lastBarTime: snapshot.lastBarTime,
       minimumFreshBarTime: snapshot.minimumFreshBarTime,
       refreshExhausted: snapshot.refreshExhausted,
+      lastError: snapshot.lastError || undefined,
     };
   }
 

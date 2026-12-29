@@ -15,16 +15,21 @@
  *    quickly at first (the fill usually lands 100-180 ms after the seed),
  *    then backing off for a cold M1 download that takes seconds;
  *  - asks for one explicit refresh only when a finished read still lacks the
- *    current bar;
- *  - retries every failure with backoff until the window is complete or the
- *    caller aborts. It never hands recovery to the periodic latest-bars
- *    refresh, which runs only every five minutes on 1W/1M.
+ *    current bar, or when a window without it stays "pending" for longer than
+ *    a fill takes: a feed that is down answers `stale` + `refreshPending` to
+ *    every ordinary read, and only the refresh says why;
+ *  - when that fails and the server still has bars, hands them to
+ *    `publishOutdated` and ends. The chart then shows them as not current, and
+ *    the latest-bars refresh, which retries a failing feed every few seconds,
+ *    brings the missing ones;
+ *  - otherwise retries every failure with backoff until the window is complete
+ *    or the caller aborts.
  */
 import type { MarketCandle, Timeframe } from "@/types";
 import { getHistoricalDataService, type HistoryPageResult } from "./HistoricalDataService";
 import { initialHistoryBars, pendingFillPollDelayMs } from "./historyPolicy";
-import { canPublishHistoryPage, historyFreshnessError } from "./historyFreshness";
-import { noteWindowRead } from "./windowFreshness";
+import { canPublishHistoryPage, historyFreshnessError, isCurrentHistorySnapshot } from "./historyFreshness";
+import { noteWindowRead, noteWindowUnreadable, windowUnreadable } from "./windowFreshness";
 
 /**
  * The server holds a pending answer this long for the full window, which saves
@@ -32,6 +37,11 @@ import { noteWindowRead } from "./windowFreshness";
  * once and the polls below take over.
  */
 const FILL_WAIT_MS = 400;
+
+/** A window that lacks its current bar is replaced within 200 ms (production); one that still waits after this is asked about. */
+const OUTDATED_PROBE_MS = 1_500;
+/** How long that question may take while there are bars to show. */
+const OUTDATED_PROBE_WAIT_MS = 1_500;
 
 /** Backoff after a failed or unusable read; the last value repeats. */
 export const COLD_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 10_000] as const;
@@ -43,6 +53,11 @@ export interface LatestWindowLoadOptions {
    * started (ticks received after it must be re-applied).
    */
   publish: (candles: MarketCandle[], requestedAt: number) => void;
+  /**
+   * Receives the bars the server still has when the feed cannot bring the
+   * current one, once and instead of `publish`. Without it the loader keeps trying.
+   */
+  publishOutdated?: (candles: MarketCandle[], error: unknown) => void;
   /** Called for every failed or unusable read; `failures` counts from 1. */
   onRetry?: (error: unknown, failures: number) => void;
   /** Runs each read, e.g. through the serialized pane queue. */
@@ -63,13 +78,29 @@ export async function loadLatestWindow(
   timeframe: Timeframe,
   options: LatestWindowLoadOptions,
 ): Promise<void> {
-  const { signal, publish, onRetry, retryJitterMs = 0 } = options;
+  const { signal, publish, publishOutdated, onRetry, retryJitterMs = 0 } = options;
   const schedule = options.schedule ?? ((read) => read());
   const history = getHistoricalDataService();
   const limit = initialHistoryBars(timeframe);
   let failures = 0;
   let pendingPolls = 0;
   let explicitRefresh = false;
+  // The newest bars the server answered without the current one, and since when it does.
+  let outdated: MarketCandle[] | null = null;
+  let outdatedSince = 0;
+  // Another read of this window has just found out that the feed is down.
+  const probeAfterMs = windowUnreadable(symbol, timeframe) ? 0 : OUTDATED_PROBE_MS;
+
+  /** True when the caller took the old bars and the loader is done. */
+  const failed = (error: unknown): boolean => {
+    failures += 1;
+    pendingPolls = 0;
+    noteWindowUnreadable(symbol, timeframe);
+    onRetry?.(error, failures);
+    if (!outdated || !publishOutdated) return false;
+    publishOutdated(outdated, error);
+    return true;
+  };
 
   for (;;) {
     throwIfAborted(signal);
@@ -78,17 +109,16 @@ export async function loadLatestWindow(
     const requestedAt = Date.now();
     let page: HistoryPageResult;
     try {
-      page = await schedule(() =>
+      const read = schedule(() =>
         history.loadHistoryPage(
           { symbol, timeframe, limit, refresh: refresh || undefined },
           { signal, waitMs: FILL_WAIT_MS, contextBars: options.contextBars },
         ),
       );
+      page = await (refresh && outdated ? answeredWithin(read, OUTDATED_PROBE_WAIT_MS) : read);
     } catch (error) {
       if (signal.aborted || isAbortError(error)) throw error;
-      failures += 1;
-      pendingPolls = 0;
-      onRetry?.(error, failures);
+      if (failed(error)) return;
       await delay(coldRetryDelayMs(failures) + retryJitterMs, signal);
       continue;
     }
@@ -99,20 +129,41 @@ export async function loadLatestWindow(
       publish(page.candles, requestedAt);
       return;
     }
-    if (page.refreshPending) {
+    if (page.candles.length > 0 && !isCurrentHistorySnapshot(page)) {
+      if (!outdated) outdatedSince = performance.now();
+      outdated = page.candles;
+    } else {
+      outdated = null;
+    }
+    if (page.refreshPending && !page.lastError) {
       // A seed or an outdated cache while the backend fills the window.
+      if (outdated && performance.now() - outdatedSince >= probeAfterMs) {
+        explicitRefresh = true;
+        continue;
+      }
       failures = 0;
       pendingPolls += 1;
       await delay(pendingFillPollDelayMs(pendingPolls), signal);
       continue;
     }
-    // The backend finished without the current bar: one explicit refresh.
-    failures += 1;
-    pendingPolls = 0;
-    onRetry?.(new Error(historyFreshnessError(page, symbol, timeframe)), failures);
+    if (page.lastError) {
+      if (failed(new Error(page.lastError))) return;
+    } else {
+      // The backend finished without the current bar: one explicit refresh.
+      failures += 1;
+      pendingPolls = 0;
+      onRetry?.(new Error(historyFreshnessError(page, symbol, timeframe)), failures);
+    }
     explicitRefresh = !refresh;
     await delay(coldRetryDelayMs(failures) + retryJitterMs, signal);
   }
+}
+
+function answeredWithin<T>(read: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("The market data feed does not answer.")), ms);
+    read.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
 }
 
 function isAbortError(error: unknown): boolean {

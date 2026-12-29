@@ -185,6 +185,7 @@ export const VI_UI_COPY: Readonly<Record<string, string>> = {
   "New script": "Tập lệnh mới",
   "No active alerts.": "Không có cảnh báo đang hoạt động.",
   "No closed trades yet": "Chưa có giao dịch đã đóng",
+  "No live data, retrying": "Mất dữ liệu trực tiếp, đang thử lại",
   // Bottom panel (Analytics / Replay / Pine Editor), 2026-12-21
   "Overview": "Tổng quan",
   "Performance summary": "Tóm tắt hiệu suất",

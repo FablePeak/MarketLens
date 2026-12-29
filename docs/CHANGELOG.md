@@ -4,6 +4,14 @@ All notable changes to the MarketLens. Dates are UTC.
 
 ## [Unreleased]
 
+### Fix - A chart whose feed is down shows its last bars instead of "Loading market data" for ever (2026-12-30)
+
+- When the feed cannot bring the current bar, the chart shows the bars the server has with "No live data, retrying" in its legend, and goes on by itself when the feed is back.
+- The same sign when a feed goes down under an open chart, and in the other panes of a layout. A chart without any bar says why, also after F5 and after a pick in the watchlist.
+- FXCM login errors no longer contain the account's login (sidecar: needs a backend redeploy).
+- Files Modified: `services/market-data/{latestWindowLoader,chartHistoryPrefetch,historyFreshness,windowFreshness,HistoricalDataService}.ts`, `hooks/useMarketData.ts`,
+  `chart/{ChartArea,ChartLayoutWorkspace}.tsx`, `chart/chartLoadingPolicy.ts`, `backend/bridge/fxcm_stream/fxcm_server.py`, tests.
+
 ### Fix - The chart no longer jumps after another tab, or after a switch to something seen before (2026-12-29)
 
 - A tab that comes back shows the bars it missed and their indicators in one step; a hidden chart is redrawn once a minute, so there is mostly nothing to catch up on.

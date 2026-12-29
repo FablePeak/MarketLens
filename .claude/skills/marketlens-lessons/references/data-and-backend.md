@@ -320,6 +320,23 @@ Key files: `frontend/src/store/marketDataStore.ts`,
 - Where: `ChartArea.tsx`, `useMarketData.ts`, `useMarketSymbolCatalog.ts`,
   `tests/browser/chartDataUnavailable.spec.ts`. Added: 2026-12-10.
 
+### "Pending" is not progress: ask a feed that stays behind why
+- Symptom: with FXCM's login server down, USDCAD stood at "Loading market data" for hours although the API had 900 bars. EURUSD, without
+  bars, did too after F5 or a pick in the watchlist, but not when the chart itself had started the read.
+- Cause: `Service.History` answers a window without its current bar with `stale` + `refreshPending` and starts a background read; that read fails and only its debug
+  log says so, so the next poll looks the same. The loader reset its failure count at each such answer. A claimed prefetch retried in silence, without `onRetry`.
+- Do: bound every wait for `refreshPending`, then ask with `refresh=true`, the only read that returns the feed's error. Tell a seed (current, short: keep waiting, a refresh
+  cancels its fill) from an old window (`isCurrentHistorySnapshot`). Show real bars that are old, never without the sign that they are old. Hand a failed
+  prefetch to the chart at its first failure. Measure elapsed time with `performance.now()`: specs fix `Date.now()`.
+- To see whose fault an outage is, compare the time of the reset with the round trip: 4-10 ms is the local network, one full round trip is the far end.
+- Where: `latestWindowLoader.ts`, `chartHistoryPrefetch.ts`, `createLatestBarsRefresher`, `tests/browser/chartFeedDown.spec.ts`,
+  `tests/chart/latestWindowOutage.test.ts`. Added: 2026-12-30.
+
+### An SDK's error text can carry the account
+- Symptom: `lastError` of the public FXCM routes held `object='/Hosts.jsp?...&LN=<login>'`.
+- Do: build the text a sidecar publishes from the reason only (`login_error` in `fxcm_server.py`), and check a new broker's failed login for its address, login and token.
+- Where: `backend/bridge/fxcm_stream/fxcm_server.py`, `historyErrorMessage` in `historyFreshness.ts`. Added: 2026-12-30.
+
 ### MT5 bars come from rates; live ticks only move the forming bar
 - Symptom: the last candle stood still and then jumped every poll (15m: 5 s, 1D: 60 s,
   1W/1M: 5 min) while the bid streamed several ticks a second; TradingView moves it on
