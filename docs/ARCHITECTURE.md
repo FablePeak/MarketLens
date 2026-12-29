@@ -378,6 +378,14 @@ move the forming bar and open the adjacent intraday bar (`formingBar.ts`, applie
 `MarketDataService`; an MT5 tick adds one to the tick volume, a Binance tick its traded
 quantity); the next history read overwrites those values. Snapshot quotes never touch bars.
 
+Windows stay in the store after the chart left them. `windowFreshness.ts` keeps when each was read;
+`windowMayMissBars` says that a bar opened since, or that a minute passed. `whenChartWindowReady`
+(`chartHistoryPrefetch.ts`) is the one gate before a chart shows a window: it reads the missing bars
+(`catchUpWindow`; all callers of one window share a request), then waits for plots that reach the last bar
+(`prepareIndicatorRuntimeResults`). Symbol and interval picks pass it (`useChartSymbolSwitch`, 700 ms at most), and so
+does a tab that comes back (`useChartCandles` in `hooks/useCandles.ts`, 1.5 s at most). While the tab is hidden the picture
+is held and redrawn through the same gate once a minute.
+
 A series the browser does not hold yet loads through `loadLatestWindow`
 (`services/market-data/latestWindowLoader.ts`): the Go API answers a cold read with a
 small seed plus `refreshPending` and fills the full window in the background; the loader

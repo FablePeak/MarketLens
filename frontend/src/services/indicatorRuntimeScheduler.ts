@@ -42,6 +42,11 @@ export class LatestPerScopeScheduler<T> {
     return task;
   }
 
+  /** A newer task waits for the running one of its scope, or for a free slot. */
+  isWaiting(scope: string): boolean {
+    return this.pendingByScope.has(scope);
+  }
+
   clear(): void {
     this.generation += 1;
     this.pendingByScope.clear();

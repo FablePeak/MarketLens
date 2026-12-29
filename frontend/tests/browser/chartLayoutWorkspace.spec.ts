@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fulfillIndicatorRuntimeCompute } from "./indicatorRuntimeRoute";
+import { ownMarket } from "./ownMarket";
 
 async function openLayoutMenu(page: Page) {
   await page.getByRole("button", { name: "Layout", exact: true }).click();
@@ -61,6 +62,8 @@ async function chartHasCandlePixels(surface: Locator): Promise<boolean> {
 test.describe("TradingView-style chart layouts", () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 1366, height: 768 });
+    // Live ticks of the other feeds would set the clock of these charts to today.
+    await ownMarket(page);
     await page.route("**/api/v1/mt5/symbols", async (route) => {
       await route.fulfill({
         status: 200,

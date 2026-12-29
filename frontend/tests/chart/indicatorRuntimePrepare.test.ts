@@ -210,7 +210,7 @@ test("a warm pick avoids a superseded request and still prepares missing plots",
   calls.shift()!.answer();
   await flush();
 
-  const changed = [...bars, { ...bars.at(-1)!, time: bars.at(-1)!.time + 300 }];
+  const changed = withFormingBar(bars, { ...bars.at(-1)!, close: 190 });
   assert.equal(prepareIndicatorRuntimeResults([warm], changed, ctx, 500, "display"), null);
   await flush();
   assert.equal(calls.length, 0);
@@ -228,6 +228,32 @@ test("a warm pick avoids a superseded request and still prepares missing plots",
   assert.equal(refresh.configs[0].id, warm.id);
   refresh.answer();
   await flush();
+});
+
+test("a plot from before the newest bar opened is not ready, whatever run of it settles first", async () => {
+  const bars = candles(152);
+  const ctx = liveIndicatorRuntimeContext("GBPUSDM", "5m");
+  const cfg = indicator("one-bar-short", "EMA", false);
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  const withBar = (count: number) => [
+    ...bars, ...Array.from({ length: count }, (_, i) => ({ ...bars.at(-1)!, time: bars.at(-1)!.time + 60 * (i + 1) })),
+  ];
+  ensureIndicatorRuntimeResult(cfg, bars, ctx);
+  await flush();
+  calls.shift()!.answer();
+  await flush();
+
+  // The chart asked for a second bar already; the pick shows a third one.
+  ensureIndicatorRuntimeResult(cfg, withBar(1), ctx);
+  await flush();
+  const ready = prepareIndicatorRuntimeResults([cfg], withBar(2), ctx, 5_000, "display");
+  assert.ok(ready, "the drawn plot ends two bars earlier");
+  calls.shift()!.answer();
+  assert.equal(await settled(ready), false, "that run was for the second bar");
+  assert.equal(calls.length, 1);
+  calls.shift()!.answer();
+  assert.equal(await settled(ready), true);
+  assert.equal(prepareIndicatorRuntimeResults([cfg], withBar(2), ctx, 5_000, "display"), null);
 });
 
 test("returning to an exact range keeps its plots through a tail refresh under cache pressure", async () => {

@@ -4,6 +4,16 @@ All notable changes to the MarketLens. Dates are UTC.
 
 ## [Unreleased]
 
+### Fix - The chart no longer jumps after another tab, or after a switch to something seen before (2026-12-29)
+
+- A tab that comes back shows the bars it missed and their indicators in one step; a hidden chart is redrawn once a minute, so there is mostly nothing to catch up on.
+- A pick of a symbol or interval seen minutes before first reads the bars that opened since, then changes candles and indicators together.
+- The forming bar of a stored window gets every tick of the last 90 s, so its high and low are right at once.
+- Requests for the same newest bars are shared; favourite intervals are read ahead again when the tab comes back.
+- Files Modified: `services/market-data/{windowFreshness (new),latestBars,latestWindowLoader,historyPolicy,chartHistoryPrefetch,MarketDataService}.ts`,
+  `services/{indicatorRuntimeCache,indicatorRuntimeScheduler}.ts`, `hooks/{useCandles,useMarketData,useChartSymbolSwitch}.ts`, `store/chartStore.ts`,
+  `chart/{ChartArea,ChartLayoutWorkspace}.tsx`, tests.
+
 ### Fix - Chg of FXCM symbols on Mondays (2026-12-28)
 
 - Watchlist and symbol details show the daily change on Mondays and after holidays for feeds whose previous close comes from 1D bars.

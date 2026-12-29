@@ -18,6 +18,7 @@ import {
   loadingAtom,
   historyLoadErrorAtom,
   activeIndicatorsAtom,
+  shownIndicatorsAtom,
   crosshairAtom,
 } from "@/store/chartStore";
 import { displaySymbolIn, findMarketSymbol } from "@/services/market-data/symbols";
@@ -201,7 +202,10 @@ export function ChartArea({
     marketData.subscribe({ symbol, channels: ["ticker"] });
     return () => marketData.unsubscribe(symbol);
   }, [replayOwnsChart, symbol, workspaceVisible]);
-  const keyedLiveCandles = useChartCandles(symbol, timeframe) as Candle[];
+  const shownIndicators = useAtomValue(shownIndicatorsAtom);
+  const keyedLiveCandles = useChartCandles(
+    symbol, timeframe, workspaceVisible && !replayOwnsChart ? shownIndicators : null,
+  ) as Candle[];
   const liveCandles = selectPaneLiveSeries(
     { symbol, timeframe },
     keyedLiveCandles,

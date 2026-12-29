@@ -55,6 +55,11 @@ import {
 
 /** Minimum gap between two daily-change reference loads for one symbol. */
 const DAILY_REFERENCE_RETRY_MS = 30_000;
+/**
+ * Live ticks kept per symbol, to put on a window that did not receive them. An
+ * older window is read again before it is shown (`windowFreshness.ts`).
+ */
+const RECENT_TICKS_MS = 90_000;
 /** Enough D1 bars to skip a weekend/holiday and a stale current bar. */
 const DAILY_REFERENCE_BARS = 6;
 
@@ -112,8 +117,8 @@ export class MarketDataService implements MarketDataServiceBinding {
   private readonly dailyReferences = new Map<string, DailyChangeReference>();
   private readonly dailyReferenceRequestedAt = new Map<string, number>();
 
-  /** Newest live feed tick per symbol (price, market time, browser receive time). */
-  private readonly liveTicks = new Map<string, BarTick & { receivedAt: number }>();
+  /** Live feed ticks of the last RECENT_TICKS_MS per symbol, at least the newest one. */
+  private readonly recentTicks = new Map<string, (BarTick & { receivedAt: number })[]>();
   /**
    * Since when live ticks are no longer applied to a stored series
    * (tickKey:timeframe): the chart left it, or a prefetch stored it without a
@@ -257,7 +262,7 @@ export class MarketDataService implements MarketDataServiceBinding {
       this.symbolsByProvider[provider]?.delete(symbol);
       this.tfBySymbol.delete(symbol);
       this.candleEngine.reset(symbol);
-      this.liveTicks.delete(tickKey(symbol));
+      this.recentTicks.delete(tickKey(symbol));
       if (provider === "mt5") getMarketDataState().clearMarketSession(symbol);
     } else if (timeframe) {
       this.candleEngine.reset(symbol, timeframe);
@@ -289,7 +294,7 @@ export class MarketDataService implements MarketDataServiceBinding {
             ...(event.tickVolume !== undefined ? { volume: event.tickVolume } : {}),
           };
           const key = tickKey(event.symbol);
-          this.liveTicks.set(key, { ...tick, receivedAt: Date.now() });
+          this.rememberTick(key, tick);
           const targets = this.barsByTick.get(key);
           if (!targets) {
             store.updateQuote(quote);
@@ -345,19 +350,23 @@ export class MarketDataService implements MarketDataServiceBinding {
     }
   }
 
-  private applyLiveTick(
-    symbol: string,
-    timeframe: Timeframe,
-    tick: BarTick,
-    countVolume: boolean,
-  ): void {
-    const candle = this.barWithTick(symbol, timeframe, tick, countVolume);
-    if (candle) getMarketDataState().updateCandle(symbol, timeframe, candle);
+  private rememberTick(key: string, tick: BarTick): void {
+    const receivedAt = Date.now();
+    const ticks = this.recentTicks.get(key);
+    if (!ticks) {
+      this.recentTicks.set(key, [{ ...tick, receivedAt }]);
+      return;
+    }
+    ticks.push({ ...tick, receivedAt });
+    const firstKept = ticks.findIndex((kept) => receivedAt - kept.receivedAt < RECENT_TICKS_MS);
+    if (firstKept > 0) ticks.splice(0, firstKept);
   }
 
   /** The forming bar after a tick; null when the tick changes nothing or the bar is not made of such ticks. */
-  private barWithTick(symbol: string, timeframe: Timeframe, tick: BarTick, countVolume?: boolean) {
-    const series = getMarketDataState().getCandles(symbol, timeframe);
+  private barWithTick(
+    symbol: string, timeframe: Timeframe, tick: BarTick, countVolume?: boolean,
+    series: readonly MarketCandle[] = getMarketDataState().getCandles(symbol, timeframe),
+  ) {
     const session = TF_SECONDS[timeframe] >= TF_SECONDS["1D"]
       ? dailySessionFor(getMarketSymbol(symbol))
       : null;
@@ -370,43 +379,61 @@ export class MarketDataService implements MarketDataServiceBinding {
   }
 
   /**
-   * After a history read replaced the latest bars, put back the newest live
-   * tick if it arrived after the read started: the read may predate it, and
-   * the candle would otherwise step back until the next tick.
+   * After a history read replaced the latest bars, put back the live ticks that
+   * arrived after the read started: the read may predate them, and the candle
+   * would otherwise step back until the next tick. All of them, not only the
+   * newest: a high or low between two reads belongs to the bar as well.
    */
-  reapplyLatestTick(symbol: string, timeframe: Timeframe, receivedAfterMs: number): void {
-    const tick = this.liveTicks.get(tickKey(symbol));
-    if (!tick || tick.receivedAt < receivedAfterMs) return;
-    this.applyLiveTick(symbol, timeframe, tick, false);
+  reapplyTicks(symbol: string, timeframe: Timeframe, receivedAfterMs: number): void {
+    const changed = new Map<number, MarketCandle>();
+    let series: readonly MarketCandle[] | undefined;
+    for (const tick of this.recentTicks.get(tickKey(symbol)) ?? []) {
+      if (tick.receivedAt < receivedAfterMs) continue;
+      const candle = this.barWithTick(symbol, timeframe, tick, false, series);
+      if (!candle) continue;
+      changed.set(candle.time, candle);
+      // The next tick only looks at the newest bar.
+      series = [candle];
+    }
+    const store = getMarketDataState();
+    for (const candle of changed.values()) store.updateCandle(symbol, timeframe, candle);
+  }
+
+  /** A read that started at `startedAt` is in the store: add the ticks since then, now and when the chart shows it. */
+  noteSeriesRead(symbol: string, timeframe: Timeframe, startedAt: number): void {
+    const streams = [...(this.barsByTick.get(tickKey(symbol))?.values() ?? [])]
+      .some((target) => target.timeframe === timeframe);
+    if (!streams) this.noteSeriesDetached(symbol, timeframe, startedAt);
+    this.reapplyTicks(symbol, timeframe, startedAt);
   }
 
   /**
    * A first (cold) latest window can come from the API's candle cache, whose
    * forming bar trailed the tick stream by minutes before the API folded its
    * newest tick in (BTCUSDm: 46,222 served, 46,437 streamed; the chart jumped
-   * on its first refresh). `liveTicks` holds only symbols this page streams, so
-   * its tick is the current price whenever it arrived. A tick before the
+   * on its first refresh). `recentTicks` holds only symbols this page streams, so
+   * its newest tick is the current price whenever it arrived. A tick before the
    * window's last bar is ignored by `tickBarUpdate`.
    */
   applyStreamedPrice(symbol: string, timeframe: Timeframe): void {
-    this.reapplyLatestTick(symbol, timeframe, 0);
+    this.reapplyTicks(symbol, timeframe, 0);
   }
 
   /**
    * A cached series painted again after the chart left it: its forming bar
    * stopped at the last tick it streamed, while the watchlist kept the
-   * symbol's live ticks. Put back the newest tick received since, so the first
-   * frame shows the current price instead of jumping to it on the next tick.
+   * symbol's live ticks. Put back the ticks received since, so the first frame
+   * shows the current bar instead of jumping to it on the next tick.
    */
   catchUpCachedSeries(symbol: string, timeframe: Timeframe): void {
     const detachedAt = this.seriesDetachedAt.get(`${tickKey(symbol)}:${timeframe}`);
     if (detachedAt === undefined) return;
-    this.reapplyLatestTick(symbol, timeframe, detachedAt);
+    this.reapplyTicks(symbol, timeframe, detachedAt);
   }
 
   /** The stored series stops receiving live ticks from now on (see catchUpCachedSeries). */
-  noteSeriesDetached(symbol: string, timeframe: Timeframe): void {
-    this.seriesDetachedAt.set(`${tickKey(symbol)}:${timeframe}`, Date.now());
+  noteSeriesDetached(symbol: string, timeframe: Timeframe, since = Date.now()): void {
+    this.seriesDetachedAt.set(`${tickKey(symbol)}:${timeframe}`, since);
   }
 
   private applyDailyChange(quote: MarketQuote): MarketQuote {

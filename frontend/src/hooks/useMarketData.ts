@@ -38,6 +38,7 @@ import {
   refreshFeedLatestBars,
 } from "@/services/market-data/latestBars";
 import { loadLatestWindow } from "@/services/market-data/latestWindowLoader";
+import { windowRefreshedWithin } from "@/services/market-data/windowFreshness";
 import { claimChartHistoryPrefetch, isHistoryStart, whenChartWindowReady } from "@/services/market-data/chartHistoryPrefetch";
 import { indicatorContextBars } from "@/services/indicatorRuntimePolicy";
 import { getMarketSymbol } from "@/services/market-data/symbols";
@@ -69,6 +70,8 @@ import {
 } from "@/services/market-data/historyPolicy";
 
 const MAX_BACKFILL_MISSING_BARS = 50;
+/** A switch that has just read the newest bars needs no second read of them. */
+const JUST_REFRESHED_MS = 2_000;
 /** Wait for the active chart to settle before warming other intervals. */
 const FAVORITE_PREFETCH_DELAY_MS = 1_500;
 /** Favorites whose plots are computed ahead too; the others keep only their window. */
@@ -611,13 +614,26 @@ export function useMarketData({ enabled = true }: { enabled?: boolean } = {}) {
     if (!enabled || !symbol || historyCompleteKey !== activeKey) return;
     const meta = getMarketSymbol(symbol);
     if (!meta) return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      void warmFavoriteCharts(store, symbol, timeframe, meta.provider, indicatorsHidden ? [] : indicators, controller.signal);
-    }, readAheadDelay(symbol, FAVORITE_PREFETCH_DELAY_MS));
-    return () => {
+    let controller: AbortController | undefined;
+    let timer: number | undefined;
+    const stop = () => {
       window.clearTimeout(timer);
-      controller.abort();
+      controller?.abort();
+    };
+    // Again when the tab comes back: the windows miss the bars of its absence.
+    const warm = () => {
+      stop();
+      if (document.hidden) return;
+      const { signal } = controller = new AbortController();
+      timer = window.setTimeout(() => {
+        void warmFavoriteCharts(store, symbol, timeframe, meta.provider, indicatorsHidden ? [] : indicators, signal);
+      }, readAheadDelay(symbol, FAVORITE_PREFETCH_DELAY_MS));
+    };
+    document.addEventListener("visibilitychange", warm);
+    warm();
+    return () => {
+      document.removeEventListener("visibilitychange", warm);
+      stop();
     };
   }, [activeKey, enabled, historyCompleteKey, indicators, indicatorsHidden, store, symbol, timeframe]);
 
@@ -656,7 +672,7 @@ export function useMarketData({ enabled = true }: { enabled?: boolean } = {}) {
     previousRefreshSelection.current = selection;
     let initialTimer: number | undefined;
     if (delay) initialTimer = window.setTimeout(refresher.refresh, delay);
-    else void refresher.refresh();
+    else if (!windowRefreshedWithin(symbol, timeframe, JUST_REFRESHED_MS)) void refresher.refresh();
     const stopPolling = scheduleVisibleHistoryRefresh(() => {
       window.clearTimeout(initialTimer);
       refresher.resetRetries();

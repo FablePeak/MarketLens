@@ -25,6 +25,7 @@ import {
   setCandlesAtom,
   setSymbolAtom,
   setTimeframeAtom,
+  shownIndicatorsAtom,
   symbolAtom,
   timeframeAtom,
 } from "@/store/chartStore";
@@ -163,7 +164,7 @@ export function commitPendingChartSwitch(
 
 /** The indicators the chart draws. */
 export function shownIndicators(store: Store): readonly IndicatorConfig[] {
-  return store.get(hiddenChartLayersAtom).indicators ? [] : store.get(activeIndicatorsAtom);
+  return store.get(shownIndicatorsAtom);
 }
 
 function prepareSwitch(store: Store, symbol: string, timeframe: Timeframe, signal?: AbortSignal) {

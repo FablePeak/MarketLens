@@ -9,66 +9,102 @@
  */
 import { useMemo, useSyncExternalStore } from 'react';
 import { useAtomValue, useStore } from 'jotai';
+import { whenChartWindowReady } from '@/services/market-data/chartHistoryPrefetch';
+import { serverNow } from '@/services/market-data/serverClock';
 import { marketCandleSeriesAtom } from '@/store/marketDataStore';
-import type { MarketCandle, Timeframe } from '@/types';
+import type { IndicatorConfig, MarketCandle, Timeframe } from '@/types';
+
+/** Longest wait for the missed bars and their indicators when the tab comes back. */
+const RETURN_HOLD_MS = 1_500;
+/** Nobody waits for a hidden chart. */
+const HIDDEN_HOLD_MS = 15_000;
+/** A hidden chart is redrawn once a minute, when the new bar has just opened. */
+const HIDDEN_REDRAW_MS = 60_000;
+const BAR_OPENED_MS = 1_500;
 
 export function useCandles(symbol?: string, timeframe?: Timeframe): MarketCandle[] {
   return useAtomValue(marketCandleSeriesAtom(symbol, timeframe));
 }
 
-/** Only the chart presentation pauses. The feed and non-visual readers stay live. */
-export function useChartCandles(symbol: string, timeframe: Timeframe): MarketCandle[] {
+/**
+ * The candles a chart draws. Only the picture pauses while the tab is hidden:
+ * the feed and the other readers stay live. When the tab comes back, the bars
+ * it missed appear together with their indicators, in one step.
+ * `indicators`: those the chart draws; null when it shows no live bars (Replay).
+ */
+export function useChartCandles(
+  symbol: string,
+  timeframe: Timeframe,
+  indicators: readonly IndicatorConfig[] | null,
+): MarketCandle[] {
   const store = useStore();
-  const source = marketCandleSeriesAtom(symbol, timeframe);
-  const view = useMemo(() => chartCandleView(store, source), [source, store]);
+  const view = useMemo(
+    () => chartCandleView(store, symbol, timeframe, indicators),
+    [indicators, store, symbol, timeframe],
+  );
   return useSyncExternalStore(view.subscribe, view.snapshot, view.snapshot);
 }
 
 function chartCandleView(
   store: ReturnType<typeof useStore>,
-  source: ReturnType<typeof marketCandleSeriesAtom>,
+  symbol: string,
+  timeframe: Timeframe,
+  indicators: readonly IndicatorConfig[] | null,
 ) {
+  const source = marketCandleSeriesAtom(symbol, timeframe);
   const read = () => store.get(source);
+  /** The picture that stays on screen; undefined while the chart follows the store. */
   let held: MarketCandle[] | undefined;
   return {
     snapshot: () => held ?? read(),
     subscribe(notify: () => void) {
-      let frozenTail: number | undefined;
-      let fallback: number | undefined;
-      const freeze = () => {
-        if (document.hidden) frozenTail = read().at(-1)?.time;
-      };
-      const release = () => {
-        window.clearTimeout(fallback);
-        frozenTail = undefined;
-        held = undefined;
+      // Counts the times the tab was hidden, shown or left: what was prepared for an earlier one is dropped.
+      let turn = 0;
+      let redraw: number | undefined;
+      const prepare = (maxWaitMs: number) =>
+        indicators && whenChartWindowReady(symbol, timeframe, maxWaitMs, indicators, undefined, 'display');
+      const show = () => {
+        held = document.hidden ? read() : undefined;
         notify();
       };
+      const redrawWhileHidden = () => {
+        const sinceBar = serverNow() % HIDDEN_REDRAW_MS;
+        redraw = window.setTimeout(async () => {
+          const started = turn;
+          await prepare(HIDDEN_HOLD_MS);
+          if (turn !== started) return;
+          show();
+          redrawWhileHidden();
+        }, HIDDEN_REDRAW_MS - sinceBar + BAR_OPENED_MS);
+      };
       const visibility = () => {
-        window.clearTimeout(fallback);
+        turn += 1;
+        window.clearTimeout(redraw);
         if (document.hidden) {
           held ??= read();
-          frozenTail = undefined;
-        } else if (frozenTail !== undefined && held?.at(-1)?.time !== frozenTail &&
-          read().at(-1)?.time === frozenTail) {
-          // Edge may freeze the feed halfway through a hidden interval.
-          // Don't scroll to the partial window just before the overdue
-          // poll advances it again. Bound the wait for a quiet/offline feed.
-          fallback = window.setTimeout(release, 600);
-        } else {
-          release();
+          if (indicators) redrawWhileHidden();
+          return;
         }
+        const ready = prepare(RETURN_HOLD_MS);
+        if (!ready) {
+          show();
+          return;
+        }
+        const started = turn;
+        void ready.then(() => {
+          if (turn === started) show();
+        });
       };
-      document.addEventListener('freeze', freeze);
       document.addEventListener('visibilitychange', visibility);
       const unsubscribe = store.sub(source, () => {
         if (!held) notify();
-        else if (!document.hidden && read().at(-1)?.time !== frozenTail) release();
+        // A tab opened in the background: its first window is there now.
+        else if (held.length === 0) show();
       });
       if (document.hidden) visibility();
       return () => {
-        window.clearTimeout(fallback);
-        document.removeEventListener('freeze', freeze);
+        turn += 1;
+        window.clearTimeout(redraw);
         document.removeEventListener('visibilitychange', visibility);
         unsubscribe();
         held = undefined;

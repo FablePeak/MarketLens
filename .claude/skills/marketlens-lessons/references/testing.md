@@ -515,6 +515,13 @@ Unit suites: `npm run test:*` (compiled by `tsconfig.test.json` into `.test-buil
 - Do: `ownMarket(page)` before the other routes; `openPineChart` in `pineFixture.ts` does it for the Pine specs.
 - Where: `tests/browser/ownMarket.ts`. Added: 2026-12-23.
 
+### A live tick of any feed sets the page's clock
+- Symptom: "every pane exposes its … candle countdown" found no countdown at all, on every run, although the spec answers MT5's symbols and history itself.
+- Cause: the other feeds' sockets reached production, and their ticks set `serverNow()` to today while the fixture's bars are from 2024.
+- Do: `ownMarket(page)` first in `beforeEach`, then the spec's own routes; `page.clock` alone does not fix the time.
+- The same day "a stock keeps its regular session's price before the open" lost "No trades": AAPL's live quote came in while New York traded. It passes at night.
+- Where: `tests/browser/{chartLayoutWorkspace,symbolDetails}.spec.ts`, `serverClock.ts`. Added: 2026-12-29.
+
 ### Run the fixture specs on the dev server, only the opt-in ones on a build
 - Symptom: every spec with `chartFixture` waited 90 s for `__chartInteractionTest` on a build made with `NEXT_PUBLIC_CHART_BENCHMARK=true`.
 - Cause: that hook is not in a build; the build is for the `dateRange*`, `symbolBurst`, `openReadAhead` and `favoriteIntervals` specs.

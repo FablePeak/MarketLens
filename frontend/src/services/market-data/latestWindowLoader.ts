@@ -24,6 +24,7 @@ import type { MarketCandle, Timeframe } from "@/types";
 import { getHistoricalDataService, type HistoryPageResult } from "./HistoricalDataService";
 import { initialHistoryBars, pendingFillPollDelayMs } from "./historyPolicy";
 import { canPublishHistoryPage, historyFreshnessError } from "./historyFreshness";
+import { noteWindowRead } from "./windowFreshness";
 
 /**
  * The server holds a pending answer this long for the full window, which saves
@@ -94,6 +95,7 @@ export async function loadLatestWindow(
     throwIfAborted(signal);
 
     if (canPublishHistoryPage(page)) {
+      noteWindowRead(symbol, timeframe, requestedAt, refresh);
       publish(page.candles, requestedAt);
       return;
     }

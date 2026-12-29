@@ -29,6 +29,13 @@ test("cached and rapid interval picks defer only same-symbol revalidation", () =
   assert.equal(latestBarsInitialDelayMs(first, { ...next, timeframe: "5m" }), 0);
 });
 
+test("a refresh after a long absence asks for all the bars that opened, in one page", () => {
+  assert.equal(latestRefreshBars("1m", false, 3_000), 20);
+  assert.equal(latestRefreshBars("1m", false, 60 * 60_000), 65);
+  assert.equal(latestRefreshBars("1H", false, 60 * 60_000), 10);
+  assert.equal(latestRefreshBars("1m", false, 7 * 86_400_000), initialHistoryBars("1m"), "never more than a window");
+});
+
 test("prepare missing range history in one bounded backwards read", () => {
   assert.equal(rangePageBars("1H", 1500 * 3600, 0, 4400), 1500);
   assert.equal(rangePageBars("1M", 100, null, 4940), 360);

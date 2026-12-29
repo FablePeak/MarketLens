@@ -178,12 +178,21 @@ export function scheduleVisibleHistoryRefresh(refresh: () => void, intervalMs: n
   };
 }
 
-/** Latest-bars refresh size; stale first paints escalate to the initial window. */
-export function latestRefreshBars(timeframe: Timeframe, fullWindow = false): number {
+/** Bars read again besides the ones that opened since the last read: late corrections reach that far. */
+const REREAD_BARS = 5;
+
+/**
+ * Latest-bars refresh size; stale first paints escalate to the initial window.
+ * `unreadMs` is the time since the window was read: after a long absence one
+ * request brings all the bars that opened, instead of a short page that does
+ * not reach the stored ones and a whole window after it.
+ */
+export function latestRefreshBars(timeframe: Timeframe, fullWindow = false, unreadMs = 0): number {
   if (fullWindow) return initialHistoryBars(timeframe);
-  if (timeframe === "1D" || timeframe === "1W" || timeframe === "1M") return 5;
-  if (timeframe === "1H" || timeframe === "2H" || timeframe === "4H") return 10;
-  return 20;
+  const day = TF_SECONDS[timeframe] >= TF_SECONDS["1D"];
+  const usual = day ? 5 : TF_SECONDS[timeframe] >= TF_SECONDS["1H"] ? 10 : 20;
+  const opened = Math.ceil(unreadMs / 1_000 / TF_SECONDS[timeframe]);
+  return Math.min(initialHistoryBars(timeframe), Math.max(usual, opened + REREAD_BARS));
 }
 
 /** Maximum bar-open distance still considered adjacent for latest-bars tail repair. */

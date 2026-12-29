@@ -1,6 +1,6 @@
 # Next tasks
 
-Last updated: 2026-12-28.
+Last updated: 2026-12-29.
 
 ## Immediate (P0)
 
@@ -26,6 +26,8 @@ Last updated: 2026-12-28.
 - `plot(offset = n)` with a positive `n` (2026-12-23): draw the points after the last bar, as `mark.ahead` does for marks. - Low
 - `dateRangeSymbol.spec.ts` (2026-12-23): two of its tests expect the chart to open on another symbol than EURUSDm, the default one.
   Pick AUDJPYm first. They fail on production too. - Low
+- `dateRangeSequence.spec.ts` (2026-12-29): it allows two older 1m pages in its first pass and counts four, on production's page of before this day
+  too. Probably the rows read ahead are counted as well; count the chart's symbol only. - Low
 - Pine details to measure on TradingView (2026-12-22): windows with too few bars, functions called on some bars only, default plot
   colours, `bar_index` with `calc_bars_count`, wick and border under `barcolor`, two scripts that colour the same bar. - Low
 - Symbol switch on a slow computer (2026-12-22): at a quarter of the CPU speed 2-7 frames of a click

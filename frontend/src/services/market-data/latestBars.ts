@@ -19,6 +19,12 @@ import {
   tailContinuitySeconds,
 } from "./historyPolicy";
 import { canPublishHistoryPage, historyFreshnessError } from "./historyFreshness";
+import {
+  noteWindowRead,
+  noteWindowUnreadable,
+  windowMayMissBars,
+  windowUnreadMs,
+} from "./windowFreshness";
 
 /** The latest window could not be verified as current; retry with a full window. */
 export class HistoryNotPublishableError extends Error {
@@ -28,28 +34,106 @@ export class HistoryNotPublishableError extends Error {
   }
 }
 
-export async function refreshFeedLatestBars(
+type RefreshOutcome = "merged" | "replaced";
+
+interface SharedRefresh {
+  outcome: Promise<RefreshOutcome>;
+  controller: AbortController;
+  /** Callers that still want the answer; without any the request is dropped. */
+  waiting: number;
+}
+
+const refreshes = new Map<string, SharedRefresh>();
+
+/**
+ * Reads the newest bars into the store. Callers that ask for the same window
+ * at the same time (the chart's poll, a pick, a tab that comes back) share one
+ * request, so the chart changes once.
+ */
+export function refreshFeedLatestBars(
   symbol: string,
   timeframe: Timeframe,
-  options: { signal?: AbortSignal; fullWindow?: boolean } = {},
-): Promise<"merged" | "replaced"> {
-  const { signal } = options;
+  { signal, fullWindow = false }: { signal?: AbortSignal; fullWindow?: boolean } = {},
+): Promise<RefreshOutcome> {
+  if (signal?.aborted) return Promise.reject(signal.reason);
+  const key = `${symbol}:${timeframe}:${fullWindow}`;
+  let shared = refreshes.get(key);
+  if (!shared) {
+    const controller = new AbortController();
+    const started: SharedRefresh = {
+      controller,
+      waiting: 0,
+      outcome: readLatestBars(symbol, timeframe, fullWindow, controller.signal),
+    };
+    shared = started;
+    refreshes.set(key, started);
+    const forget = () => {
+      if (refreshes.get(key) === started) refreshes.delete(key);
+    };
+    started.outcome.then(forget, forget);
+  }
+  const joined = shared;
+  joined.waiting += 1;
+  if (!signal) return joined.outcome;
+  return new Promise((resolve, reject) => {
+    const leave = () => {
+      joined.waiting -= 1;
+      if (joined.waiting === 0) {
+        if (refreshes.get(key) === joined) refreshes.delete(key);
+        joined.controller.abort(signal.reason);
+      }
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", leave, { once: true });
+    joined.outcome
+      .finally(() => signal.removeEventListener("abort", leave))
+      .then(resolve, reject);
+  });
+}
+
+/** A server that takes longer counts as unreachable for a chart that waits (production answers in ~100 ms). */
+const CATCH_UP_WAIT_MS = 1_500;
+
+/**
+ * Brings a stored window up to its current bar before it is shown. Null when
+ * no bar is missing. Never rejects: a window that cannot be read soon is shown
+ * as it is, and the chart's own refresh reports the error.
+ */
+export function catchUpWindow(symbol: string, timeframe: Timeframe): Promise<void> | null {
+  if (!windowMayMissBars(symbol, timeframe)) return null;
+  const read = async () => {
+    await refreshFeedLatestBars(symbol, timeframe);
+    // It joined a request from before the tab was frozen.
+    if (windowMayMissBars(symbol, timeframe)) await refreshFeedLatestBars(symbol, timeframe);
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tooLate = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("No answer yet")), CATCH_UP_WAIT_MS);
+  });
+  return Promise.race([read(), tooLate])
+    .catch(() => noteWindowUnreadable(symbol, timeframe))
+    .finally(() => clearTimeout(timer));
+}
+
+async function readLatestBars(
+  symbol: string,
+  timeframe: Timeframe,
+  wholeWindow: boolean,
+  signal: AbortSignal,
+): Promise<RefreshOutcome> {
   const history = getHistoricalDataService();
   const marketData = getMarketDataState();
   // An empty series needs a full window, not only the newest few bars.
-  const fullWindow =
-    options.fullWindow === true || marketData.getCandles(symbol, timeframe).length === 0;
+  const fullWindow = wholeWindow || marketData.getCandles(symbol, timeframe).length === 0;
   const requestedAt = Date.now();
-  const page = await history.loadHistoryPage(
-    { symbol, timeframe, limit: latestRefreshBars(timeframe, fullWindow), refresh: true },
-    { signal },
-  );
+  const limit = latestRefreshBars(timeframe, fullWindow, windowUnreadMs(symbol, timeframe) ?? 0);
+  const page = await history.loadHistoryPage({ symbol, timeframe, limit, refresh: true }, { signal });
   if (!canPublishHistoryPage(page)) {
     throw new HistoryNotPublishableError(historyFreshnessError(page, symbol, timeframe));
   }
 
   const current = marketData.getCandles(symbol, timeframe);
-  let result: "merged" | "replaced";
+  let result: RefreshOutcome;
   if (hasDiscontinuousHistoryTail(current, page.candles, tailContinuitySeconds(timeframe))) {
     // A small latest page cannot remove a stale or outdated window; merging it
     // would leave a hole (or stale prices) before the fresh bars.
@@ -75,6 +159,7 @@ export async function refreshFeedLatestBars(
     if (current.length === 0) invalidateIndicatorHistoryContext(symbol, timeframe);
     result = "merged";
   }
-  getMarketDataService().reapplyLatestTick(symbol, timeframe, requestedAt);
+  noteWindowRead(symbol, timeframe, requestedAt, true);
+  getMarketDataService().noteSeriesRead(symbol, timeframe, requestedAt);
   return result;
 }

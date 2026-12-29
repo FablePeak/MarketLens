@@ -1,6 +1,27 @@
 # Handoff
 
-Last updated: 2026-12-28.
+Last updated: 2026-12-29.
+
+## The chart jumped after another tab and after a switch (2026-12-29)
+
+User: with the live site in a second tab, coming back after five minutes makes the candles update and the chart jump; symbol and interval switches after that too.
+Page only, no backend change.
+
+- Measured on production with a really hidden tab (EURUSD, 1m, RSI, 5.5 min): three pictures on return (old bars, new bars with an empty RSI pane, RSI 156 ms later),
+  8 on the first pick of 5m, 8 and 15 on two watchlist symbols, six bars and the plot arriving after the switch.
+- Cause: a window in the store counted as ready however old it was, and so did a plot computed for older bars. The live tick, the refresh of the newest bars
+  and the plots then each redrew the chart. Also, a window that was not on screen got only the last tick it missed, not the high and low between.
+- Fix: one gate before a chart shows a window (`whenChartWindowReady`): bars that opened since the last read are read first (`windowFreshness.ts`, `catchUpWindow`),
+  then plots have to reach the last bar. Picks wait at most 700 ms as before, a tab that comes back 1.5 s; until then the old picture stays.
+- A hidden chart is redrawn once a minute (one small read and its indicators), so mostly nothing is missing on return. A browser that freezes the tab gets the bars on return.
+- The same measurement on the fixed page (dev server, production's data): one step on return, and one on every pick. What still moves afterwards is the
+  forming bar and the last point of the indicators, tick by tick.
+- What it costs: a pick of a window older than a minute waits for the server, ~180 ms in that measurement; the pointer resting on a button or row starts that read.
+- Tests: `tests/browser/chartStaleReturn.spec.ts` with a market that goes on (`livingMarket.ts`), `chartTabResume.spec.ts`, `tests/chart/windowFreshness.test.ts`.
+- A server that does not answer holds a chart up for 1.5 s at most (`CATCH_UP_WAIT_MS`), and not again for 10 s; the chart then shows what it has, as before.
+- `chartLayoutWorkspace.spec.ts` and one test of `symbolDetails.spec.ts` failed on live quotes of the dev server's feeds; they have their own market now.
+- Checked: 1,644 unit tests, lint, types, build, the browser suite on the dev server without the two benchmarks, the resume specs five times, the opt-in range specs on a build.
+  Three of those fail, on production's old page too: see NEXT_TASKS (`dateRangeSymbol`, `dateRangeSequence`).
 
 ## Chg of FXCM symbols on Mondays (2026-12-28)
 

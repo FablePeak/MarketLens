@@ -20,13 +20,13 @@ class ChartTab {
   }
 }
 
-test("hidden chart catches up one missed poll", ({ page }) => checkResume(page, "hidden"));
-test("frozen chart skips the intermediate window", ({ page }) => checkResume(page, "frozen"));
-test("frozen chart releases its snapshot if history stalls", ({ page }) => checkResume(page, "stalled"));
+test("a chart that comes back skips the window of its absence", ({ page }) => checkResume(page, "answered"));
+test("a chart that comes back shows what it has if history stalls", ({ page }) => checkResume(page, "stalled"));
 
-async function checkResume(page: Page, state: "hidden" | "frozen" | "stalled") {
+async function checkResume(page: Page, history: "answered" | "stalled") {
   const tab = new ChartTab(page);
-  const now = Date.now();
+  // Far from the next minute, when a hidden chart redraws itself.
+  const now = Math.floor(Date.now() / 60_000) * 60_000 + 5_000;
   await page.clock.setFixedTime(now);
   const last = Math.floor(now / 900000) * 900;
   const candles = Array.from({ length: 906 }, (_, index) => {
@@ -63,15 +63,12 @@ async function checkResume(page: Page, state: "hidden" | "frozen" | "stalled") {
   await expect.poll(() => page.evaluate(() =>
     window.__chartPerformanceProbe!.snapshot().counters["rollout.repository.optimizedWrites"] ?? 0,
   )).toBeGreaterThan(0);
-  if (state !== "hidden") {
-    await page.evaluate(() => document.dispatchEvent(new Event("freeze")));
-  }
   await page.clock.setFixedTime(now + 300000);
   expect((await tab.snapshot())?.candleCount).toBe(900);
   await page.evaluate(() => window.__chartPerformanceProbe!.reset());
   await tab.setHidden(false);
   await expect.poll(() => refreshes.length, { timeout: 2000 }).toBe(2);
-  if (state === "frozen") {
+  if (history === "answered") {
     expect((await tab.snapshot())?.candleCount).toBe(900);
   } else {
     await expect.poll(async () => (await tab.snapshot())?.candleCount).toBe(905);
@@ -80,7 +77,7 @@ async function checkResume(page: Page, state: "hidden" | "frozen" | "stalled") {
   await expect.poll(async () => (await tab.snapshot())?.actualLogicalRange?.to)
     .toBeCloseTo(Number(initial?.actualLogicalRange?.to) + 6, 2);
   const counters = () => page.evaluate(() => window.__chartPerformanceProbe!.snapshot().counters);
-  if (state === "frozen") expect((await counters())["series.candle.setData.calls"]).toBe(1);
+  if (history === "answered") expect((await counters())["series.candle.setData.calls"]).toBe(1);
   expect(await page.evaluate(() => window.__chartInteractionTest!.candleTimeAt(905))).toBe(candles[905].time);
   expect((await tab.snapshot())?.barSpacing).toBe(initial?.barSpacing);
   expect(refreshes).toHaveLength(2);

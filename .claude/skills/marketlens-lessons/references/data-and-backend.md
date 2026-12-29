@@ -1057,10 +1057,12 @@ Key files: `frontend/src/store/marketDataStore.ts`,
 - Symptom: switching back to a symbol already in the store showed its old close in the
   legend and price marker, then jumped 80-110 ms later when `refreshFeedLatestBars` answered.
 - Cause: the cache-hit path painted the stored bars; ticks that arrived after the chart
-  unsubscribed the kline were kept only in `MarketDataService.liveTicks` (watchlist feed).
+  unsubscribed the kline were kept only in `MarketDataService.recentTicks` (watchlist feed).
 - Do: `unsubscribe` of a kline records `noteSeriesDetached(symbol, tf)` (the prefetch publish
   does too); the cache-hit branch of `useMarketData` calls `catchUpCachedSeries(symbol, tf)`
-  before `getCandles`, which runs `reapplyLatestTick` with ticks received after that time.
+  before `getCandles`, which runs `reapplyTicks` with the ticks received after that time: all of the
+  last 90 s, not only the newest (2026-12-29: high and low were wrong until the refresh answered).
+  Older windows lack bars, which ticks cannot rebuild: see "Never show a stored window before its missing bars are read".
   Warm same-symbol interval picks also catch up before the first keyed render, then publish
   the interval and cached bars in one write. Exclude replay and cold windows. Reapplying
   the same quote from the passive effect must preserve tick volume.
@@ -1388,12 +1390,30 @@ Key files: `frontend/src/store/marketDataStore.ts`,
 - Where: `types/technicalAlerts.ts`, `services/dynamicAlertTargets.ts`,
   `backend/internal/alerts/{model,technical_evaluator}.go` + tests. Added: 2026-12-16.
 
+### Never show a stored window before its missing bars are read
+- Symptom: after five minutes in another tab the chart moved three times on return (old bars, new bars with
+  the indicator pane empty, the plot 180 ms later); a pick of an interval or symbol seen minutes before drew 5-15
+  different pictures in a second (production, 2026-12-29).
+- Cause: `whenChartWindowReady` took any window in the store as ready, however old, and any earlier plot
+  as the plot of the new bars. The live tick, the latest-bars refresh and the plots then each redrew the chart.
+- Do: ask `windowMayMissBars` (`windowFreshness.ts`: no read yet, a bar opened since, or 60 s without a read) and wait for
+  `catchUpWindow` before the paint; `whenChartWindowReady` does both, then prepares the plots. A plot counts only when it
+  reaches the last bar (`drawsLastBar`). Whoever writes a window calls `noteWindowRead` with the time its request
+  started. All callers of `refreshFeedLatestBars` for one window share a request. A feed that fails or needs over 1.5 s is not waited for again for 10 s.
+- Measure it by frames: `LivingMarket.watch` lists every different picture (legend, bars, last bar, plot value). A correct
+  end state says nothing here.
+- Where: `latestBars.ts`, `chartHistoryPrefetch.ts`, `indicatorRuntimeCache.ts`, `tests/browser/chartStaleReturn.spec.ts`,
+  `tests/chart/windowFreshness.test.ts`. Added: 2026-12-29.
+
 ### Hold the chart snapshot while the document is hidden
 - Symptom: in a five-minute background tab the price chart rendered 973 times with zero animation frames.
 - Cause: store subscriptions still published candles to chart effects while browser paint was suspended.
-- Do: use `useChartCandles` in chart panes and leave feed readers live. Read the latest snapshot
-  on visibility and use `scheduleVisibleHistoryRefresh` for one overdue poll. If Edge froze
-  a partially advanced window, wait for the next bar or a bounded fallback to avoid two scrolls.
+- Do: use `useChartCandles` in chart panes and leave feed readers live. It redraws a hidden chart once a
+  minute, just after a bar opens, so the tab usually comes back to a current chart. When bars are missing (a frozen tab), it
+  keeps the old picture until bars and plots are there, at most 1.5 s. Do not release it on the first tick: that
+  tick opens a flat bar and leaves a gap that the refresh fills a moment later (changed 2026-12-29).
+  `scheduleVisibleHistoryRefresh` does one overdue poll and shares its request with this.
+- To test it with a really hidden tab, drive the browser over raw CDP: Playwright's focus emulation keeps every tab "visible".
   For sparse corrections with identical timestamps, use `candlePriceCorrections` outside Replay and conflation.
 - Where: `hooks/useCandles.ts`, `PriceChart.tsx`, `tests/browser/chartTabResume.spec.ts`,
   `tests/chart/chartRepaintGuards.test.ts`. Added: 2026-12-17.

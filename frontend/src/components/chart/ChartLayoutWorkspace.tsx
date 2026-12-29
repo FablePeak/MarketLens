@@ -524,12 +524,13 @@ function ChartPreviewPane({
       }),
     [activeDrawingRevision, drawingLayoutId, pane.id, pane.symbol],
   );
+  const shownIndicators = active ? EMPTY_INDICATORS : indicators;
   const { candles, loading } = usePaneMarketData(
     pane,
     !replayOwnsPane,
     !active && !replayOwnsPane,
+    shownIndicators,
   );
-  const shownIndicators = active ? EMPTY_INDICATORS : indicators;
   const { candles: displayedCandles, replay: shownReplay } = useChartSeries(
     pane.slot,
     selectPaneLiveSeries(pane, candles, retainedSeries),
@@ -642,16 +643,19 @@ function usePaneMarketData(
   pane: ChartPaneState,
   enabled: boolean,
   recoverHistory: boolean,
+  indicators: readonly IndicatorConfig[],
 ): {
   candles: Candle[];
   loading: boolean;
 } {
-  const candles = useChartCandles(pane.symbol, pane.timeframe) as Candle[];
   // The MT5 catalog is populated asynchronously. Subscribe to its size so a
   // preview that mounted during the cold-start window retries once symbols are
   // available instead of remaining blank until the pane is activated.
   const catalogSize = useAtomValue(marketSymbolsAtom).length;
   const workspaceVisible = useAtomValue(workspaceVisibleAtom);
+  const candles = useChartCandles(
+    pane.symbol, pane.timeframe, enabled && recoverHistory && workspaceVisible ? indicators : null,
+  ) as Candle[];
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {

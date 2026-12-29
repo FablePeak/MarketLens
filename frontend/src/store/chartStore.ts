@@ -916,6 +916,11 @@ export const crosshairAtom = atom<{
 export const activeIndicatorsAtom = atom((get) =>
   selectIndicatorsForChart(get(indicatorsAtom), indicatorContext(get)),
 );
+const NO_INDICATORS: IndicatorConfig[] = [];
+/** Those the active chart draws: none while the toolbar's Hide button hides them. */
+export const shownIndicatorsAtom = atom((get) =>
+  get(hiddenChartLayersAtom).indicators ? NO_INDICATORS : get(activeIndicatorsAtom),
+);
 
 export const setDrawingLayoutContextAtom = atom(
   null,

@@ -85,11 +85,11 @@ test("live MT5 ticks move the subscribed chart's forming bar; snapshots do not",
   // A rates read that does not contain the newest tick is corrected afterwards.
   store.setCandles(SYMBOL, "15m", [bar(BAR + 900, 202)]);
   assert.equal(getMarketDataState().getCandles(SYMBOL, "15m").at(-1)?.close, 202);
-  service.reapplyLatestTick(SYMBOL, "15m", readStartedAt);
+  service.reapplyTicks(SYMBOL, "15m", readStartedAt);
   last = getMarketDataState().getCandles(SYMBOL, "15m").at(-1)!;
   assert.deepEqual([last.close, last.volume], [204, 10], "re-applied without counting volume");
 
-  service.reapplyLatestTick(SYMBOL, "15m", Date.now() + 60_000);
+  service.reapplyTicks(SYMBOL, "15m", Date.now() + 60_000);
   service.unsubscribe(SYMBOL, "15m");
 });
 
@@ -105,11 +105,15 @@ test("the feed dispatches one tick only to active intervals and catches up a det
   const last = (tf: "1m" | "5m") => store.getCandles(SYMBOL, tf).at(-1)!;
   assert.deepEqual([last("1m").close, last("5m").close], [201, 201]);
   service.unsubscribe(SYMBOL, "1m");
-  service["handleEvent"](tickEvent(202, BAR + 7, true));
+  for (const [price, second] of [[207, 7], [198, 8], [202, 9]]) {
+    service["handleEvent"](tickEvent(price, BAR + second, true));
+  }
   assert.deepEqual([last("1m").close, last("5m").close], [201, 202]);
   service.catchUpCachedSeries(SYMBOL, "1m");
   service.catchUpCachedSeries(SYMBOL, "1m");
-  assert.deepEqual([last("1m").close, last("1m").volume, last("5m").volume], [202, 11, 12]);
+  assert.deepEqual([last("1m").close, last("1m").volume, last("5m").volume], [202, 11, 14]);
+  const reached = (tf: "1m" | "5m") => [last(tf).high, last(tf).low];
+  assert.deepEqual(reached("1m"), reached("5m"), "every tick it missed, not only the newest");
   service.unsubscribe(SYMBOL, "5m");
 });
 
@@ -125,7 +129,7 @@ test("a cold window takes the streamed price even when the tick arrived before i
 
   const readStartedAt = Date.now() + 1;
   store.setCandles(SYMBOL, "5m", [bar(BAR - 300, 290), bar(BAR, 300)]);
-  service.reapplyLatestTick(SYMBOL, "5m", readStartedAt);
+  service.reapplyTicks(SYMBOL, "5m", readStartedAt);
   assert.equal(store.getCandles(SYMBOL, "5m").at(-1)?.close, 300, "only ticks after the read");
   service.applyStreamedPrice(SYMBOL, "5m");
   const last = store.getCandles(SYMBOL, "5m").at(-1)!;

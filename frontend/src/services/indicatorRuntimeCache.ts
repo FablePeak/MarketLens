@@ -51,6 +51,8 @@ interface ReplayAnswer extends LastBarAnswer {
 }
 interface LatestRuntimeResult {
   result: IndicatorResult;
+  /** Live: the last bar it was computed for. */
+  through?: number;
   closed?: readonly Candle[];
   replaySessionId?: string;
   replayCutoff?: number;
@@ -344,7 +346,7 @@ export function getCachedIndicatorRuntimeResult(
     // Never promote a Replay result or reconstruct a forming-bar seed.
     if (context?.replaySessionId == null && context?.replayCutoff == null &&
         !readResult(latestByScope, exact.scope)) {
-      touchResult(latestByScope, exact.scope, { result: exact.value });
+      touchResult(latestByScope, exact.scope, { result: exact.value, through: candles.at(-1)?.time });
     }
     return exact.value;
   }
@@ -406,7 +408,7 @@ export function prepareCatalogIndicator(
         const scope = indicatorRuntimeScopeKey(config, context);
         const copy = { ...result, id: config.id };
         cache.set(indicatorRuntimeCacheKey(config, candles, context), scope, copy, MAX_LIVE_RESULTS_PER_SCOPE);
-        touchResult(latestByScope, scope, { result: copy });
+        touchResult(latestByScope, scope, { result: copy, through: candles.at(-1)?.time });
       }
     }
   }
@@ -492,11 +494,23 @@ export function ensureIndicatorRuntimeResult(
 }
 
 /**
+ * Whether `config` can be drawn up to the last bar of `candles` now. The scope's latest result may be from
+ * before the newest bars opened: the chart would show them without the plot, and the plot a moment later.
+ */
+function drawsLastBar(
+  config: IndicatorConfig, candles: readonly Candle[], context: IndicatorRuntimeContext | undefined,
+): boolean {
+  if (!getCachedIndicatorRuntimeResult(config, candles, context)) return false;
+  const through = latestByScope.get(indicatorRuntimeScopeKey(config, context))?.through;
+  return through === undefined || through >= candles[candles.length - 1].time;
+}
+
+/**
  * Start the results of `configs` (every kind of indicator: built-in, Pine,
  * overlay or pane) for a chart that is about to show `candles`, and resolve
- * once each has something to draw (its result or the scope's latest one), its
- * request settled without one, or `maxWaitMs` passed. Null when all can draw
- * now. A symbol switch waits for this so the indicator panes change in the
+ * once each can be drawn up to their last bar (its result or the scope's
+ * latest one), its request settled without one, or `maxWaitMs` passed. Null
+ * when all can draw now. A symbol switch waits for this so the indicator panes change in the
  * same frame as the candles instead of staying empty until the server answers.
  */
 export function prepareIndicatorRuntimeResults(
@@ -508,19 +522,19 @@ export function prepareIndicatorRuntimeResults(
   signal?: AbortSignal,
 ): Promise<void> | null {
   if (signal?.aborted || candles.length === 0 || maxWaitMs <= 0) return null;
-  const pending = new Set<string>();
+  const pending = new Map<string, IndicatorConfig>();
   for (const config of configs) {
     if (config.visible === false) continue;
     // A pick catches up the quote just before publishing the market. A plot
     // we can already display must not start a batch on the pre-catch-up
     // snapshot. The mounted chart checks the published snapshot instead.
-    if (purpose === "display" && getCachedIndicatorRuntimeResult(config, candles, context)) continue;
+    if (purpose === "display" && drawsLastBar(config, candles, context)) continue;
     ensureIndicatorRuntimeResult(config, candles, context);
-    if (getCachedIndicatorRuntimeResult(config, candles, context)) continue;
+    if (drawsLastBar(config, candles, context)) continue;
     const runtimeKey = indicatorRuntimeCacheKey(config, candles, context);
     // Nothing queued (a recent failure): there is nothing to wait for.
     if (scheduledKeys.has(runtimeKey) || inflight.has(runtimeKey)) {
-      pending.add(indicatorRuntimeScopeKey(config, context));
+      pending.set(indicatorRuntimeScopeKey(config, context), config);
     }
   }
   if (pending.size === 0) return null;
@@ -533,7 +547,10 @@ export function prepareIndicatorRuntimeResults(
     };
     const timer = globalThis.setTimeout(finish, maxWaitMs);
     const unsubscribe = subscribeIndicatorRuntimeCache((scope) => {
-      if (scope == null) return;
+      const config = scope == null ? undefined : pending.get(scope);
+      if (scope == null || !config) return;
+      // What settled may be the run before, on fewer bars.
+      if (runtimeScheduler.isWaiting(scope) && !drawsLastBar(config, candles, context)) return;
       pending.delete(scope);
       if (pending.size === 0) finish();
     });
@@ -618,6 +635,7 @@ function executeRuntimeRequest(request: PendingRuntimeRequest): Promise<void> {
         // Replay reads still pass through the causal cutoff guard below.
         touchResult(latestByScope, scope, {
           result,
+          through: candles.at(-1)?.time,
           closed: result.forming ? closedBars(candles) : undefined,
           replaySessionId: normalizeReplaySessionId(context?.replaySessionId),
         });

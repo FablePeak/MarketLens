@@ -20,6 +20,7 @@ import { pageBesideLatestWindow, rangePageBars } from "./historyPolicy";
 import { getMarketDataService } from "./MarketDataService";
 import { isBackendFeed } from "./backendFeeds";
 import { getMarketSymbol } from "./symbols";
+import { catchUpWindow } from "./latestBars";
 import { loadLatestWindow } from "./latestWindowLoader";
 
 /** The bootstrap answers in about a second; a slow one still finds the store filled. */
@@ -143,6 +144,9 @@ async function readRangeHistory(
     const { selectedSymbol, selectedTimeframe } = getMarketDataState();
     if (!keepPages || (selectedSymbol === symbol && selectedTimeframe === timeframe)) signal.throwIfAborted();
   }
+  // Bars left for very long are replaced when they are caught up on: these pages end before the new ones begin.
+  const now = market.getCandles(symbol, timeframe)[0];
+  if (!now || now.time > current[0].time) return;
   if (pages.length) market.setCandles(symbol, timeframe, pages.reverse().flat());
   const start = market.getCandles(symbol, timeframe)[0];
   if (exhausted && start?.time === first) historyStarts.add(start);
@@ -161,10 +165,10 @@ export function prefetchChartHistory(symbol: string, timeframe: Timeframe, conte
   const done = loadLatestWindow(symbol, timeframe, {
     signal: controller.signal,
     contextBars,
-    publish: (candles) => {
+    publish: (candles, requestedAt) => {
       getMarketDataState().setCandles(symbol, timeframe, candles);
       getMarketDataService().applyStreamedPrice(symbol, timeframe);
-      getMarketDataService().noteSeriesDetached(symbol, timeframe);
+      getMarketDataService().noteSeriesRead(symbol, timeframe, requestedAt);
       performance.mark?.("marketlens:chart:prefetch-done", { detail: { bars: candles.length } });
     },
   }).then(
@@ -201,12 +205,14 @@ export function claimChartHistoryPrefetch(
 
 /**
  * Resolves once the chart can show `symbol` on `timeframe` whole: its window
- * is in the store (or its read failed) and every indicator in `indicators` has
- * a result for it (`prepareIndicatorRuntimeResults`), or `maxWaitMs` passed
- * (for range picks the deadline limits indicators only).
+ * is in the store (or its read failed) with the bars that opened since it was
+ * read (`catchUpWindow`), and every indicator in `indicators` has a result for
+ * it (`prepareIndicatorRuntimeResults`), or `maxWaitMs` passed (a range pick
+ * waits for its first window however long that takes).
  * Starts what is missing. Null when the chart can show it now. The watchlist
  * keeps the current chart on screen until then, instead of blanking the chart
- * while the window loads and the indicator panes while the server computes.
+ * while the window loads and the indicator panes while the server computes,
+ * and a tab that comes back keeps its last picture (`useChartCandles`).
  */
 export function whenChartWindowReady(
   symbol: string,
@@ -231,7 +237,19 @@ export function whenChartWindowReady(
       purpose === "range" ? "display" : purpose,
       signal,
     );
-  if (getMarketDataState().getCandles(meta.id, timeframe).length > 0) return prepareIndicators();
+  const wholeWithin = (window: Promise<boolean>) => new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, maxWaitMs);
+    void window
+      .then((stored) => (stored ? prepareIndicators() : null))
+      .then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+  });
+  if (getMarketDataState().getCandles(meta.id, timeframe).length > 0) {
+    const catchUp = catchUpWindow(meta.id, timeframe);
+    return catchUp ? wholeWithin(catchUp.then(() => true)) : prepareIndicators();
+  }
   prefetchChartHistory(meta.id, timeframe, indicatorContextBars(indicators, timeframe));
   const running = prefetches.get(prefetchKey(meta.id, timeframe));
   if (!running) return null;
@@ -244,15 +262,7 @@ export function whenChartWindowReady(
       return prepareIndicators() ?? undefined;
     });
   }
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, maxWaitMs);
-    void running.done
-      .then((stored) => (stored ? prepareIndicators() : null))
-      .then(() => {
-        clearTimeout(timer);
-        resolve();
-      });
-  });
+  return wholeWithin(running.done);
 }
 
 /**

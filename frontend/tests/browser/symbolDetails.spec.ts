@@ -155,7 +155,8 @@ test("the sections come from the daily bars and the menu shows and hides them", 
 });
 
 test("a stock keeps its regular session's price before the open", async ({ page }) => {
-  // Tuesday 06:00 New York. The fixture has no live price, like a stock nobody trades yet.
+  // Tuesday 06:00 New York. No live price, like a stock nobody trades yet: the dev server's feeds would send AAPL's.
+  await page.routeWebSocket(/\/api\/v1\/[^/]+\/stream/, () => undefined);
   await open(page, "AAPL", Date.parse("2026-12-22T11:00:00Z"));
   const details = page.locator(".sd-root");
   await expect(details.locator('[data-status="pre"]')).toHaveText("Pre-market");
