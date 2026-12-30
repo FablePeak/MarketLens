@@ -12,7 +12,8 @@ All notable changes to the MarketLens. Dates are UTC.
 ### Fix - The backend build says at once when a compiler is missing (2026-12-30)
 
 - Rust for MSVC reports "cl.exe not found" also when `cl.exe` is there but the Windows SDK or a version file is missing. The build now loads `vcvars64.bat`, compiles a test program and
-  runs cargo in that environment. If that does not work it uses the toolchain in `.tools`, else it stops at the start and names the missing part and the command that installs it.
+  runs cargo in that environment. If that does not work it uses the toolchain in `.tools`, else it stops at the start and names the missing part.
+- `build-production.ps1 -InstallCompiler` adds the missing C++ tools or Windows SDK with Microsoft's installer (repairs when the SDK is listed but its files are gone).
 - `build-production.ps1 -CheckToolchain` only checks; the managed MT5 setup asks it before it opens MT5.
 - Files Modified: `build-production.ps1`, `tools/Setup-ManagedMT5.ps1`.
 

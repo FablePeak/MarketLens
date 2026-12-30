@@ -4,7 +4,9 @@ param(
   [switch]$BackendOnly,
   [switch]$StageApi,
   # Only check that this computer can compile the backend; builds nothing.
-  [switch]$CheckToolchain
+  [switch]$CheckToolchain,
+  # Install Microsoft's C++ tools and the Windows SDK if they are missing; builds nothing.
+  [switch]$InstallCompiler
 )
 
 $ErrorActionPreference = "Stop"
@@ -131,7 +133,8 @@ int main(void) { printf("%lu", GetCurrentProcessId()); return 0; }
       Pop-Location
     }
     if (Test-Path -LiteralPath (Join-Path $folder "check.exe") -PathType Leaf) { return "" }
-    if ($Environment.Count -gt 0 -and -not $Environment["WindowsSDKVersion"]) { return "the Windows SDK is missing" }
+    # Without an SDK vcvars64.bat sets this version to "\".
+    if ($Environment.Count -gt 0 -and -not "$($Environment["WindowsSDKVersion"])".Trim("\")) { return "the Windows SDK is missing" }
     $output = @(Get-Content -LiteralPath (Join-Path $folder "output.txt") -ErrorAction SilentlyContinue | Where-Object { $_.Trim() })
     return "a test program does not compile: " + (($output | Select-Object -Last 2) -join " ")
   } finally {
@@ -142,8 +145,15 @@ int main(void) { printf("%lu", GetCurrentProcessId()); return 0; }
 function Get-VisualStudioInstallations {
   $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
   if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) { return @() }
-  $found = (& $vswhere -all -products * -sort -format json | Out-String) | ConvertFrom-Json
-  return @($found | ForEach-Object { [pscustomobject]@{ Path = $_.installationPath; Product = $_.productId } })
+  $found = (& $vswhere -all -products * -sort -include packages -format json | Out-String) | ConvertFrom-Json
+  return @($found | ForEach-Object {
+    [pscustomobject]@{
+      Path = $_.installationPath
+      Product = $_.productId
+      Version = [version]$_.installationVersion
+      HasSdkEntry = @($_.packages | Where-Object { $_.id -match "^Microsoft\.VisualStudio\.Component\.Windows1[01]SDK\.\d+$" }).Count -gt 0
+    }
+  })
 }
 
 # The ring and aws-lc-sys crates contain C code, so Rust for MSVC also needs Microsoft's C++ tools
@@ -167,19 +177,42 @@ function Resolve-MsvcToolchain {
     return @{ Environment = @{}; Name = "cl.exe of this window"; Error = "" }
   }
 
-  if ($installations.Count -gt 0) {
-    $workload = if ($installations[0].Product -like "*.BuildTools") { "VCTools" } else { "NativeDesktop" }
-    $setup = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\setup.exe"
-    $install = "Start-Process -Wait -Verb RunAs '$setup' 'modify --installPath `"$($installations[0].Path)`" " +
-      "--add Microsoft.VisualStudio.Workload.$workload --includeRecommended --passive --norestart'"
-  } else {
-    $problems += "Visual Studio Build Tools are not installed"
-    $install = "winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --force --override " +
-      "`"--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended`""
-  }
   return @{ Environment = @{}; Name = ""; Error = ("Rust on this computer needs Microsoft's C++ compiler, and that does not work here:`n  " +
-      ($problems -join "`n  ") + "`n`nInstall the missing parts once (several GB, asks for administrator rights), " +
-      "then run this again:`n`n$install`n") }
+      ($problems -join "`n  ") + "`n`nInstall what is missing (several GB, Windows asks for administrator rights):`n`n" +
+      "  .\build-production.ps1 -InstallCompiler`n") }
+}
+
+# The program that adds the missing C++ parts, for the first Visual Studio of this computer or a new one.
+function Get-MsvcInstallCommand {
+  $installation = @(Get-VisualStudioInstallations) | Select-Object -First 1
+  if (-not $installation) {
+    return @{ File = "winget.exe"; Elevate = $false; Arguments = "install --id Microsoft.VisualStudio.2022.BuildTools --exact --force --override " +
+        "`"--passive --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended`"" }
+  }
+  $setup = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\setup.exe"
+  $target = "--installPath `"$($installation.Path)`" --passive --norestart"
+  $hasTools = Test-Path -Path (Join-Path $installation.Path "VC\Tools\MSVC\*\bin\Hostx64\x64\cl.exe")
+  # Visual Studio lists an SDK whose files are gone: adding it again would do nothing.
+  if ($hasTools -and $installation.HasSdkEntry) { return @{ File = $setup; Elevate = $true; Arguments = "repair $target" } }
+  $workload = if ($installation.Product -like "*.BuildTools") { "VCTools" } else { "NativeDesktop" }
+  $parts = "--add Microsoft.VisualStudio.Workload.$workload --includeRecommended"
+  if ($installation.Version -ge [version]"17.13" -and $installation.Version.Major -eq 17) {
+    $parts += " --add Microsoft.VisualStudio.Component.Windows11SDK.26100"
+  }
+  return @{ File = $setup; Elevate = $true; Arguments = "modify $target $parts" }
+}
+
+function Install-MsvcToolchain {
+  $command = Get-MsvcInstallCommand
+  Write-Host "Installing Microsoft's C++ tools and the Windows SDK. Say Yes when Windows asks, and wait until its window is done..." -ForegroundColor Cyan
+  Write-Host "$($command.File) $($command.Arguments)"
+  $options = @{ FilePath = $command.File; ArgumentList = $command.Arguments; Wait = $true; PassThru = $true }
+  if ($command.Elevate) { $options.Verb = "RunAs" }
+  $running = @(Get-Process -Name setup -ErrorAction SilentlyContinue | ForEach-Object Id)
+  $process = Start-Process @options
+  # The installer may first update itself and go on in a new process.
+  do { Start-Sleep -Seconds 5 } while (Get-Process -Name setup -ErrorAction SilentlyContinue | Where-Object { $running -notcontains $_.Id })
+  Write-Host "The installer ended with code $($process.ExitCode) (0 = done, 3010 = done, restart Windows)."
 }
 
 function Get-CargoHost {
@@ -222,6 +255,17 @@ function Resolve-RustToolchain {
     $env:PATH = "$llvmBin;$($env:CARGO_HOME)\bin;$env:PATH"
   }
   return @{ Path = $portableCargo; Prefix = @("+stable-x86_64-pc-windows-gnu"); Environment = @{}; Compiler = "llvm-mingw" }
+}
+
+if ($InstallCompiler) {
+  $msvc = Resolve-MsvcToolchain
+  if ($msvc.Error) {
+    Install-MsvcToolchain
+    $msvc = Resolve-MsvcToolchain
+    if ($msvc.Error) { throw $msvc.Error }
+  }
+  Write-Host "The C++ compiler works ($($msvc.Name))." -ForegroundColor Green
+  return
 }
 
 # Before anything is installed or built: a missing compiler should not show up after minutes.

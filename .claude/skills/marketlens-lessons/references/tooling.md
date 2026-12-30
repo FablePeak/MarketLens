@@ -161,5 +161,6 @@
 - Cause: `ring` and `aws-lc-sys` compile C through cc-rs, which gives up on the whole installation when the Windows SDK or the default toolset version is missing, or when stale
   `VCINSTALLDIR`/`VCToolsVersion` variables are set, and calls all of it "cl.exe not found".
 - Do: load `vcvars64.bat -vcvars_ver=<version>`, compile and link a real program, and run cargo in that same environment. `VCToolsVersion=14.00.00000` reproduces the error on any PC.
+- Do: without an SDK `vcvars64.bat` sets `WindowsSDKVersion` to `\`, not to nothing. Give the user a short switch, not a long command: the console wraps it and a copy breaks.
 - Do: remove a variable with `Remove-Item Env:`; `[Environment]::SetEnvironmentVariable(name, $null)` leaves an empty one in PowerShell 7, and an empty `VCINSTALLDIR` breaks cc-rs too.
 - Where: `build-production.ps1` `Resolve-MsvcToolchain`, `Test-MsvcEnvironment`, `Invoke-WithEnvironment`. Added: 2026-12-30.
