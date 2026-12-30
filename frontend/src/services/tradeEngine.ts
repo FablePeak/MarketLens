@@ -91,6 +91,33 @@ export type TriggerResult =
   | { type: 'target'; price: number }
   | null;
 
+/** The chart's running bar at its last update, at `asOf` (seconds, market time). */
+export type SeenBar = Pick<Candle, 'time' | 'high' | 'low' | 'close'> & { asOf: number };
+
+/**
+ * What an update of the chart's bar tells about the time after `openTime`, the
+ * entry or the placing of an order. A bar that opened later counts in full. The
+ * range of an older one does not say when it was made: only what it gained since
+ * `seen` counts, and `price`, the price now.
+ */
+export function pricesSince(
+  openTime: number,
+  candle: Candle,
+  seen: SeenBar | null,
+  price: number,
+): Candle {
+  if (candle.time > openTime) return candle;
+  const known = seen && seen.time === candle.time && openTime <= seen.asOf ? seen : candle;
+  const close = candle.close !== known.close ? candle.close : price;
+  return {
+    ...candle,
+    open: close,
+    high: candle.high > known.high ? Math.max(candle.high, close) : close,
+    low: candle.low < known.low ? Math.min(candle.low, close) : close,
+    close,
+  };
+}
+
 /**
  * Given a newly revealed candle, decide whether a PENDING order fills.
  * Uses the candle's high/low range — conservative intrabar assumption.

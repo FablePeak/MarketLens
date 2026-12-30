@@ -60,6 +60,14 @@ export function windowRefreshedWithin(symbol: string, timeframe: Timeframe, ms: 
   return read !== undefined && read.refreshed && now - read.at < ms;
 }
 
+/**
+ * Whether the running bar of the stored window has every price up to now: the
+ * broker was read a moment ago, and the ticks since then are kept.
+ */
+export function windowIsComplete(symbol: string, timeframe: Timeframe, now = Date.now()): boolean {
+  return windowRefreshedWithin(symbol, timeframe, TRUSTED_MS, now);
+}
+
 /** Whether bars may be missing from the stored window: a bar began since it was read, or it is too old. */
 export function windowMayMissBars(symbol: string, timeframe: Timeframe, now = Date.now()): boolean {
   if (windowUnreadable(symbol, timeframe, now)) return false;

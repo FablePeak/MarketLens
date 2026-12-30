@@ -2,7 +2,7 @@ import "../shims/alias";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { getDefaultStore } from "jotai";
-import type { Candle, Position } from "../../src/types";
+import type { Candle, OrderRequest, Position } from "../../src/types";
 
 const trade = require("../../src/store/tradeStore") as typeof import("../../src/store/tradeStore");
 const market = require("../../src/store/marketDataStore") as typeof import("../../src/store/marketDataStore");
@@ -288,4 +288,144 @@ test("positions follow the live quotes of their own symbol", () => {
 
   stop();
   assert.deepEqual(store.get(market.subRefsAtom), {});
+});
+
+const NOW = Math.floor(Date.now() / 1000);
+/** The running 1H bar: it was at 101 and 90 before any order of these tests. */
+const HOUR_AGO = NOW - 3_600;
+const old = (patch: Partial<Candle> = {}): Candle =>
+  ({ time: HOUR_AGO, open: 100, high: 101, low: 90, close: 100, volume: 1, ...patch });
+const first = () => store.get(trade.positionsAtom)[0];
+let symbols = 0;
+
+/** An order at a bid of 100 for a symbol that no other case used. */
+function placed(side: Position["side"], patch: Partial<OrderRequest>, { seen = false, ask = 100 } = {}) {
+  const symbol = `TEST${symbols += 1}`;
+  publish();
+  quote(symbol, 100, NOW * 1000, ask);
+  if (seen) tick(old(), symbol);
+  store.set(trade.placeOrderAtom, { symbol, side, type: "market", riskPct: 1, quantity: 1, ...patch });
+  return symbol;
+}
+
+/** [side, order, what the running bar adds after the order, the price it is filled or closed at] */
+const REACHED_BEFORE: [Position["side"], Partial<OrderRequest>, Partial<Candle>, number][] = [
+  ["long", { stopLoss: 95 }, { low: 89 }, 95],
+  ["long", { stopLoss: 95 }, { close: 94 }, 95],
+  ["long", { takeProfit: 100.5 }, { high: 102 }, 100.5],
+  ["short", { stopLoss: 100.5 }, { high: 102 }, 100.5],
+  ["short", { takeProfit: 95 }, { low: 89 }, 95],
+  ["long", { type: "limit", price: 95 }, { low: 89 }, 95],
+  ["long", { type: "stop", price: 100.5 }, { high: 102 }, 100.5],
+  ["short", { type: "limit", price: 100.5 }, { high: 102 }, 100.5],
+  ["short", { type: "stop", price: 95 }, { close: 94 }, 95],
+];
+
+test("what the running bar did before an order neither fills, stops nor targets it; what it adds does", () => {
+  for (const seen of [false, true]) {
+    for (const [side, order, adds, price] of REACHED_BEFORE) {
+      const name = `${side} ${JSON.stringify(order)}, chart ${seen ? "before" : "after"} the order`;
+      const symbol = placed(side, order, { seen });
+      const { status, fills } = first();
+      tick(old(), symbol);
+      tick(old({ volume: 2 }), symbol);
+      assert.deepEqual([first().status, first().fills.length], [status, fills.length], name);
+      tick(old(adds), symbol);
+      assert.equal(first().fills.at(-1)?.price, price, `${name}, then ${JSON.stringify(adds)}`);
+      assert.equal(first().fills.length, fills.length + 1, name);
+    }
+  }
+});
+
+test("the ask judges what the running bar adds for a buy and for the exit of a short", () => {
+  const symbol = placed("short", { stopLoss: 103 }, { ask: 101 });
+  tick(old({ high: 104 }), symbol);
+  tick(old({ high: 104, close: 101.5 }), symbol);
+  assert.equal(first().status, "open");
+  tick(old({ high: 104, close: 102 }), symbol);
+  assert.deepEqual([first().status, first().fills.at(-1)?.price], ["closed", 103]);
+});
+
+test("a bar that opened after the order counts in full, also when it is seen late", () => {
+  for (const [side, order, , price] of REACHED_BEFORE) {
+    const symbol = placed(side, order);
+    tick(old({ time: NOW + 60 }), symbol);
+    assert.equal(first().fills.at(-1)?.price, price, `${side} ${JSON.stringify(order)}`);
+  }
+});
+
+test("an order that fills in the running bar is not stopped by what the bar did before the fill", () => {
+  const order = { type: "stop", price: 110, stopLoss: 95 } as const;
+  const later = { time: NOW + 60 };
+  const symbol = placed("long", order);
+  tick(old({ ...later, low: 94 }), symbol);
+  tick(old({ ...later, low: 94, high: 111, close: 111 }), symbol);
+  assert.deepEqual([first().status, first().fills.length], ["open", 1]);
+  tick(old({ ...later, low: 94, high: 112, close: 100 }), symbol);
+  assert.equal(first().status, "open");
+  tick(old({ ...later, low: 93, high: 112, close: 100 }), symbol);
+  assert.deepEqual([first().status, first().realizedPnl], ["closed", -15]);
+
+  // Filled by a quote of its own symbol, between two updates of the chart.
+  const quoted = placed("long", order);
+  tick(old({ low: 94 }), quoted);
+  const stop = quotes.followPositionQuotes([quoted]);
+  quote(quoted, 111);
+  stop();
+  tick(old({ low: 94, high: 111, close: 111 }), quoted);
+  assert.deepEqual([first().status, first().fills.length], ["open", 1]);
+});
+
+test("a chart that comes back does not judge an order by what happened before it", () => {
+  // The chart leaves the page, the market goes to 90 and back, then the order comes.
+  const symbol = `TEST${symbols += 1}`;
+  publish();
+  quote(symbol, 100, (NOW - 60) * 1000);
+  tick(old({ low: 99 }), symbol);
+  quote(symbol, 100, (NOW - 30) * 1000);
+  store.set(trade.placeOrderAtom, { symbol, side: "long", type: "market", riskPct: 1, quantity: 1, stopLoss: 95 });
+  quote(symbol, 100, NOW * 1000);
+
+  // First its stored bars, then those of the server.
+  store.set(trade.setTradeMarketAtom, { symbol, candle: old({ low: 94, close: 94 }), outdated: true });
+  assert.equal(first().status, "open", "an old close is no price");
+  tick(old(), symbol);
+  assert.equal(first().status, "open", "the server's low is older than the order");
+  tick(old({ low: 89 }), symbol);
+  assert.equal(first().status, "closed");
+
+  // Outdated or not, a bar from after the order has only later prices.
+  const next = placed("long", { stopLoss: 95 });
+  store.set(trade.setTradeMarketAtom, { symbol: next, candle: old({ time: NOW + 60 }), outdated: true });
+  assert.equal(first().status, "closed");
+});
+
+test("an order in a closed market is not judged by the last bar of a shorter interval", () => {
+  const symbol = `TEST${symbols += 1}`;
+  const lastQuote = NOW - 86_400;
+  publish();
+  quote(symbol, 100, lastQuote * 1000);
+  tick(old({ time: lastQuote - 50_000 }), symbol);
+  store.set(trade.placeOrderAtom, { symbol, side: "long", type: "market", riskPct: 1, quantity: 1, stopLoss: 95 });
+  assert.equal(first().openTime, lastQuote);
+  tick(old({ time: lastQuote - 1_000 }), symbol);
+  assert.equal(first().status, "open");
+});
+
+test("an order for a symbol without any price yet does not count the bar its chart then shows", () => {
+  const symbol = `TEST${symbols += 1}`;
+  publish();
+  store.set(trade.placeOrderAtom, { symbol, side: "long", type: "limit", price: 95, riskPct: 1, quantity: 1 });
+  quote(symbol, 100);
+  tick(old(), symbol);
+  assert.equal(first().status, "pending");
+  tick(old({ low: 89 }), symbol);
+  assert.deepEqual([first().status, first().entry], ["open", 95]);
+});
+
+test("the close of a bar that stands still is older than a live quote", () => {
+  // Daily bars of a US stock keep the regular close, its quotes go on.
+  const symbol = placed("long", { stopLoss: 95 });
+  tick(old({ close: 94 }), symbol);
+  assert.deepEqual([first().status, first().unrealizedPnl], ["open", 0]);
 });

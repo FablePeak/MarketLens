@@ -7,9 +7,11 @@ import {
   checkExit,
   checkPendingTrigger,
   computeRisk,
+  pricesSince,
   realizedFor,
   rMultiple,
   unrealized,
+  type SeenBar,
 } from "@/services/tradeEngine";
 import { uid } from "@/utils/id";
 import { addJournalEntryAtom } from "./journalStore";
@@ -18,6 +20,7 @@ import { pushToastAtom } from "./toastStore";
 import { logAtom } from "./uiStore";
 import { isLiveAlertQuote } from "@/services/alertConditions";
 import { normalizeAlertSymbol } from "@/services/alertSymbols";
+import { serverNow } from "@/services/market-data/serverClock";
 import { resolveMarketSymbolId } from "@/services/market-data/symbols";
 import {
   positionToWrite,
@@ -42,6 +45,8 @@ export const timeAtom = atom(0);
 export const tradeSymbolAtom = atom("");
 /** Time (ms) of the symbol's quote when the chart gave its last candle. */
 const quoteTimeAtCandleAtom = atom(0);
+/** The chart's running bar as the positions of its symbol were last judged by it. */
+const seenBarAtom = atom<(SeenBar & { market: string }) | null>(null);
 const orderPrefillVersionAtom = atom(0);
 export type OrderPrefillState = OrderPrefill & { version: number };
 export const orderPrefillAtom = atom<OrderPrefillState | null>(null);
@@ -138,7 +143,9 @@ function latestBid(
   // A feed can repeat a quote from before the candle.
   const quoteIsLater = quote && quoted &&
     quote.timestamp > get(quoteTimeAtCandleAtom) && quoted.time >= get(timeAtom);
-  return quoteIsLater ? quoted : { price: get(priceAtom), time: get(timeAtom) };
+  if (quoteIsLater) return quoted;
+  // The candle's own time is when its bar opened, maybe long before this price.
+  return { price: get(priceAtom), time: Math.max(get(timeAtom), Math.floor(get(quoteTimeAtCandleAtom) / 1000)) };
 }
 
 const tradePriceAtoms = new Map<string, Atom<number>>();
@@ -171,36 +178,55 @@ export const livePositionSymbolsAtom = atom((get) => {
 
 // ── Write atoms (actions) ────────────────────────────────────────────────────
 
-/** Feed the latest candle of the chart: its price is the mark for new orders. */
+/** When an update of a candle was made, as far as known: its own time is when the bar opened. */
+function updateTime(candle: Candle, quote: MarketQuote | undefined): number {
+  return Math.max(candle.time, Math.floor((quote?.timestamp ?? 0) / 1000));
+}
+
+/**
+ * Feed the latest candle of the chart: its price is the mark for new orders.
+ * `outdated`: the bar may lack prices the market already had (a stored window
+ * shown before its read), so what it gains next can be older than a position.
+ */
 export const setTradeMarketAtom = atom(
   null,
-  (get, set, payload: { symbol: string; candle: Candle }) => {
-    const quote = get(marketQuoteAtom(positionMarket(payload.symbol)));
+  (get, set, payload: { symbol: string; candle: Candle; outdated?: boolean }) => {
+    const { symbol, candle, outdated } = payload;
+    const market = positionMarket(symbol);
+    const quote = get(marketQuoteAtom(market));
     set(quoteTimeAtCandleAtom, quote?.timestamp ?? 0);
-    set(tradeSymbolAtom, payload.symbol);
-    set(priceAtom, payload.candle.close);
-    set(timeAtom, payload.candle.time);
+    set(tradeSymbolAtom, symbol);
+    set(priceAtom, candle.close);
+    set(timeAtom, candle.time);
     set(advancePositionsAtom, payload);
+    if (outdated) return;
+    const { time, high, low, close } = candle;
+    set(seenBarAtom, { market, time, high, low, close, asOf: updateTime(candle, quote) });
   },
 );
 
 /**
  * Refresh the marks of one symbol's positions and process their pending/exit
- * triggers. Candles are bids: whatever buys (a long's entry, a short's exit) is
- * judged by the same candle at the ask.
+ * triggers, each by the prices since it exists (`pricesSince`). Candles are
+ * bids: whatever buys (a long's entry, a short's exit) is judged by the same
+ * prices at the ask.
  */
 export const advancePositionsAtom = atom(
   null,
-  (get, set, payload: { symbol: string; candle: Candle }) => {
-    const { symbol, candle } = payload;
+  (get, set, payload: { symbol: string; candle: Candle; outdated?: boolean }) => {
+    const { symbol, candle, outdated } = payload;
     const market = positionMarket(symbol);
     const quote = get(marketQuoteAtom(market));
-    const buyCandle: Candle = {
-      ...candle,
-      open: buyPrice(candle.open, quote),
-      high: buyPrice(candle.high, quote),
-      low: buyPrice(candle.low, quote),
-      close: buyPrice(candle.close, quote),
+    const time = updateTime(candle, quote);
+    const lastSeen = get(seenBarAtom);
+    const seen = lastSeen?.market === market && lastSeen.time === candle.time ? lastSeen : null;
+    const price = latestBid(get, symbol, quote)?.price ?? candle.close;
+    const forSide = (prices: Candle, side: Side): Candle => side === "short" ? prices : {
+      ...prices,
+      open: buyPrice(prices.open, quote),
+      high: buyPrice(prices.high, quote),
+      low: buyPrice(prices.low, quote),
+      close: buyPrice(prices.close, quote),
     };
     const isOwn = (position: Position) => positionMarket(position.symbol) === market;
     const current = get(positionsAtom);
@@ -210,18 +236,25 @@ export const advancePositionsAtom = atom(
     const next = current.map((position) => {
       let p = position;
       if ((p.status !== "open" && p.status !== "pending") || !isOwn(p)) return p;
+      const openedLater = candle.time > p.openTime;
+      if (outdated && !openedLater) return p;
+      let prices = pricesSince(p.openTime, candle, seen, price);
+      // Never before the entry, also when a clock disagrees.
+      const eventTime = Math.max(time, p.openTime);
       if (p.status === "pending") {
-        const trig = checkPendingTrigger(p, p.side === "long" ? buyCandle : candle);
+        const trig = checkPendingTrigger(p, forSide(prices, p.side));
         if (trig?.type === "fill") {
           p = {
             ...p,
             status: "open",
-            openTime: candle.time,
+            openTime: eventTime,
             fills: [
               ...p.fills,
-              { time: candle.time, price: trig.price, quantity: p.quantity, kind: "open" },
+              { time: eventTime, price: trig.price, quantity: p.quantity, kind: "open" },
             ],
           };
+          // What the bar already had at its last update came before this fill.
+          if (openedLater && seen) prices = pricesSince(seen.time, candle, seen, price);
           getDefaultStore().set(
             logAtom,
             "info",
@@ -231,7 +264,7 @@ export const advancePositionsAtom = atom(
       }
       if (p.status !== "open") return p;
 
-      const exitCandle = p.side === "long" ? candle : buyCandle;
+      const exitCandle = forSide(prices, closingSide(p));
       const exit = checkExit(p, exitCandle);
       if (!exit) {
         const unrealizedPnl = unrealized(p, exitCandle.close);
@@ -242,14 +275,13 @@ export const advancePositionsAtom = atom(
       const closed: Position = {
         ...p,
         status: "closed",
-        // A candle carries the time its bar opened, which can be before the entry.
-        closeTime: Math.max(candle.time, p.openTime),
+        closeTime: eventTime,
         realizedPnl: p.realizedPnl + pnl,
         unrealizedPnl: 0,
         remaining: 0,
         fills: [
           ...p.fills,
-          { time: candle.time, price: exit.price, quantity: -p.remaining, kind: "close" },
+          { time: eventTime, price: exit.price, quantity: -p.remaining, kind: "close" },
         ],
       };
       justClosed.push(closed);
@@ -283,7 +315,8 @@ export const placeOrderAtom = atom(null, (get, set, order: OrderRequest) => {
   // The chart may still hold the candle of the symbol shown before.
   const mark = latestMark(get, symbol, order.side);
   const price = mark?.price ?? 0;
-  const time = mark?.time ?? get(timeAtom);
+  // A symbol without any price yet: the chart's time belongs to another one.
+  const time = mark?.time ?? Math.floor(serverNow() / 1000);
   const equity = get(equityAtom);
   const entryPrice = order.price ?? price;
   const risk = computeRisk(order, price, equity);
