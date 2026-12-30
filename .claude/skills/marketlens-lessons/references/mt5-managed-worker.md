@@ -190,3 +190,10 @@ Measured with MT5 build 6333 and 6410 on Windows 10, 2026-12-30. A real broker l
 - Cause: with an unchanged agent, adapter, EA and launcher the installer answers `ADOPTED`; the login goes on, and an EA token comes only with a new login.
 - Do: compare `connection_revision` before and after; if it did not move, disconnect and reconnect the account on the web.
 - Where: `tools/Install-ProductionManagedWorker.ps1`. Added: 2026-12-30.
+
+### In MT5 a price of 0.0 means "none"
+- Symptom: a Ready account that traded was "Degraded" after the next login, `MANAGED_WORKER_SESSION_REQUEST_REJECTED`.
+- Cause: a plain limit order has `price_stoplimit` 0.0 and a market order in the history may have `price_open` 0.0; the tables had `CHECK (... > 0)`, so the insert failed.
+- Do: `_price` in `phase4_snapshots.py` for an optional price, `>= 0` in the table for a required one. Do not test the storage with empty lists: put real shaped rows in
+  `testdata/open_account_rows.json`, which the worker's test produces and the gateway's database test stores.
+- Where: `test_phase4_snapshots.py` `GatewayContractTests`, `managed_database_four_authoritative_families_publish_ready_state_atomically`. Added: 2026-12-30.

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import pathlib
+import re
 import unittest
 from types import SimpleNamespace
 
@@ -254,6 +257,58 @@ class NormalizationTests(unittest.TestCase):
         self.assertEqual(normalized_deal["broker_ticket"], "97531")
         self.assertEqual(normalized_deal["entry"], "in")
         self.assertIsInstance(normalized_deal["profit"], str)
+
+
+class GatewayContractTests(unittest.TestCase):
+    """The gateway's database test stores the same rows (`mt5_vm_sync.rs`)."""
+
+    def test_an_account_with_open_orders_gives_the_rows_the_gateway_stores(self):
+        zero_prices = dict(price_current=0.0, sl=0.0, tp=0.0, swap=0.0, profit=0.0)
+        order = dict(symbol="EURUSDm", sl=1.06049, tp=1.06111, magic=26072026)
+        rows = {
+            "positions": [
+                snapshots.normalize_position(SimpleNamespace(**row))
+                for row in (
+                    dict(order, ticket=5001, type=0, volume=200.0, price_open=1.06092, price_current=1.06085,
+                         swap=0.0, profit=-1400.0, time=1760000000),
+                    dict(zero_prices, ticket=5002, symbol="EURUSDm", type=1, volume=0.01, price_open=1.06092,
+                         magic=0, time=1760000000),
+                )
+            ],
+            "pending_orders": [
+                snapshots.normalize_pending_order(
+                    pending(**order, ticket=6001, type=2, price_open=1.0608, price_stoplimit=0.0)
+                )
+            ],
+            "orders": [
+                snapshots.normalize_history_order(
+                    history_order(**order, ticket=7001, position_id=5001, volume_initial=200.0,
+                                  price_open=0.0, price_current=0.0, time_done=1760000000)
+                )
+            ],
+            "deals": [
+                snapshots.normalize_deal(deal(**row, commission=0.0, time=1760000000))
+                for row in (
+                    dict(ticket=8001, order=0, position_id=0, symbol="", type=2, volume=0.0, price=0.0,
+                         profit=10000.0, magic=0),
+                    dict(ticket=8002, order=7001, position_id=5001, symbol="EURUSDm", type=0, volume=200.0,
+                         price=1.06092, profit=0.0, magic=26072026),
+                )
+            ],
+        }
+
+        def camelized(row):
+            # As the worker sends it.
+            return {
+                re.sub(r"_([a-z])", lambda match: match.group(1).upper(), key): value
+                for key, value in row.items()
+            }
+
+        path = pathlib.Path(__file__).with_name("testdata") / "open_account_rows.json"
+        self.assertEqual(
+            json.loads(path.read_text(encoding="utf-8")),
+            {family: [camelized(row) for row in items] for family, items in rows.items()},
+        )
 
 
 class CollectorTests(unittest.TestCase):

@@ -404,8 +404,15 @@ impl ManagedControlClient {
         request: &Value,
         invalid_code: &'static str,
     ) -> Result<(), ManagedError> {
-        let response: Phase4WriteResponse =
-            self.session_post(session, suffix, request, invalid_code)?;
+        let response: Phase4WriteResponse = self
+            .session_post(session, suffix, request, invalid_code)
+            .inspect_err(|error| {
+                eprintln!(
+                    "managed MT5 worker: {} not stored: {}",
+                    request["family"],
+                    error.code()
+                );
+            })?;
         if !response.accepted || response.server_time_ms == 0 {
             return Err(ManagedError(invalid_code));
         }

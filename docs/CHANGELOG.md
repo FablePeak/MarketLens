@@ -4,6 +4,13 @@ All notable changes to the MarketLens. Dates are UTC.
 
 ## [Unreleased]
 
+### Fix - A managed MT5 account with open orders logs in again (2026-12-30)
+
+- MT5's 0.0 for a price that does not exist is no longer sent as a price. A pending limit order made every login fail with `MANAGED_WORKER_SESSION_REQUEST_REJECTED`.
+- Migration 0046: the trade history takes market orders without a price.
+- `worker.log` names the part of the account that the gateway did not store.
+- Files Modified: `phase4_snapshots.py`, `mt5-vm-agent/src/managed.rs`, `migrations/0046_mt5_history_market_orders.*.sql`, `testdata/open_account_rows.json`, the test in `mt5_vm_sync.rs`.
+
 ### Fix - Managed MT5 accounts can trade every symbol and show their balance (2026-12-30)
 
 - EA 1.28: in an MT5 run by the worker it shows every symbol that can be traded (up to 640) in the Market Watch. Before, the web refused symbols that were not there ("MT5 symbol info missing").

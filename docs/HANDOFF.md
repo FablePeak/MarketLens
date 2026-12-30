@@ -2,12 +2,24 @@
 
 Last updated: 2026-12-30.
 
-## The first managed MT5 account trades; symbols, prices and balance need one more deploy (2026-12-30)
+## A managed MT5 account with an open pending order could not log in again; fixed, waits for a deploy (2026-12-30)
+
+After the deploy of `7a006431` the web showed balance, "demo" and EA 1.28, but the account ended in "Degraded" with `MANAGED_WORKER_SESSION_REQUEST_REJECTED` (18:38).
+
+- **Next, by the user, on the production host**: `git pull`, `.\run-backend-production.ps1` (it also runs migration 0046). The worker is installed again and logs in again; the account should get
+  "Ready" with its open orders. Then check that `AUDJPYm` can be ordered.
+- Cause, from the code: MT5 writes 0.0 for a price that does not exist. The account had a pending limit order, whose stop limit price is 0.0, and the table wants "nothing" or more than 0, so the
+  gateway refused the pending orders and the login failed. The gateway's own error was not read.
+- The next fault of this kind is fixed too: a market order in the trade history may have the price 0 (migration 0046), and its current price may be 0.
+- The database tests had stored empty lists only. `testdata/open_account_rows.json` now holds the rows of an account with open orders: a worker test writes them, the gateway's database test stores them.
+- Positions stay at the broker with their stop loss and take profit while the account is "Degraded".
+- `worker.log` now names the part that the gateway did not store.
+
+## The first managed MT5 account trades; symbols, prices and balance; deployed (2026-12-30)
 
 With `a0728a24` on production the account got "Ready" 10 seconds after its login (seen on the web, 18:24). The first orders failed, later ones were filled.
 
-- **Next, by the user, on the production host**: `git pull`, `.\run-backend-production.ps1`. EA 1.28 is new, so the worker is installed again and logs in again. Then look at the balance and
-  try a small `AUDJPYm` order with a stop loss on the web.
+- Deployed by the user with `7a006431`: the balance is right and the EA reports 1.28. Whether every symbol arrives was not seen, because the login failed soon after (section above).
 - `AUDJPYm`: "MT5 symbol info missing". The EA reports the symbols of the Market Watch, and nobody fills the Market Watch of an MT5 that the worker runs (91 symbols, without AUDJPY).
   The EA of a managed account now shows every symbol that can be traded, up to 640.
 - An order with a stop loss needs a price younger than 15 s, but the EA sent 32 symbols every 10 s: with 91 symbols each one was too old half of the time. This also concerned users'

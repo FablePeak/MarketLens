@@ -7,12 +7,12 @@ Last updated: 2026-12-30 (Managed MT5 accounts can trade every symbol; Managed M
 ## Current milestone / phase
 
 TradingView 1:1 desktop UI (layout + palette) and removal of Smart Money Concepts; managed
-MT5 worker installed on the production host, its first Demo account is Ready; and its first orders are filled; waiting for the deploy of EA 1.28.
+MT5 worker installed on the production host, its first Demo account is Ready; and its first orders are filled; waiting for the deploy that lets it log in with open orders.
 
 ## Completed features
 
 - Managed MT5 orders (2026-12-30): EA 1.28 reports every symbol that can be traded with a price younger than 15 s; the web shows balance, equity and why an order was rejected.
-  Needs a deploy of the backend.
+  On production; a login with open orders needs one more deploy (migration 0046).
 - Managed MT5 readiness (2026-12-30): the EA keeps its session when the worker reports the login, so an account can get from "Synchronizing" to "Ready". On production, seen with a real
   Demo account.
 - Managed MT5 sessions (2026-12-30): a new lease replaces the account's old MT5, a long trade history is sent in pages, a second login synchronizes, Disconnect has no login limit.

@@ -1,0 +1,42 @@
+{
+  "positions": [
+    {
+      "brokerTicket": "5001", "symbol": "EURUSDm", "side": "buy", "volume": "200.0",
+      "openPrice": "1.06092", "currentPrice": "1.06085", "stopLoss": "1.06049", "takeProfit": "1.06111",
+      "swap": "0.0", "profit": "-1400.0", "magic": 26072026, "openedAtMs": 1760000000000
+    },
+    {
+      "brokerTicket": "5002", "symbol": "EURUSDm", "side": "sell", "volume": "0.01",
+      "openPrice": "1.06092", "currentPrice": null, "stopLoss": "0.0", "takeProfit": "0.0",
+      "swap": "0.0", "profit": "0.0", "magic": 0, "openedAtMs": 1760000000000
+    }
+  ],
+  "pending_orders": [
+    {
+      "brokerTicket": "6001", "symbol": "EURUSDm", "orderType": "buy_limit", "volumeCurrent": "0.05",
+      "volumeInitial": "0.05", "priceOpen": "1.0608", "priceStopLimit": null, "stopLoss": "1.06049",
+      "takeProfit": "1.06111", "timeInForce": "gtc", "magic": 26072026, "placedAtMs": 1760000000000,
+      "expiresAtMs": null
+    }
+  ],
+  "orders": [
+    {
+      "brokerTicket": "7001", "positionTicket": "5001", "symbol": "EURUSDm", "orderType": "buy",
+      "state": "filled", "volumeInitial": "200.0", "volumeCurrent": "0.0", "priceOpen": "0.0",
+      "priceCurrent": null, "stopLoss": "1.06049", "takeProfit": "1.06111",
+      "placedAtMs": 1760000000000, "doneAtMs": 1760000000000, "magic": 26072026
+    }
+  ],
+  "deals": [
+    {
+      "brokerTicket": "8001", "orderTicket": null, "positionTicket": null, "symbol": null,
+      "dealType": "balance", "entry": "in", "volume": "0.0", "price": "0.0", "commission": "0.0",
+      "swap": "0.0", "profit": "10000.0", "fee": "0.0", "occurredAtMs": 1760000000000, "magic": 0
+    },
+    {
+      "brokerTicket": "8002", "orderTicket": "7001", "positionTicket": "5001", "symbol": "EURUSDm",
+      "dealType": "buy", "entry": "in", "volume": "200.0", "price": "1.06092", "commission": "0.0",
+      "swap": "0.0", "profit": "0.0", "fee": "0.0", "occurredAtMs": 1760000000000, "magic": 26072026
+    }
+  ]
+}

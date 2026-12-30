@@ -4,8 +4,8 @@ Last updated: 2026-12-30.
 
 ## Immediate (P0)
 
-- Managed MT5 worker (2026-12-30), user: on the production host run `git pull`, then `.\run-backend-production.ps1` (EA 1.28, the account logs in again). Check that the web shows the
-  balance, then place 0.01 lot `AUDJPYm` with a stop loss on the Demo account. - Low
+- Managed MT5 worker (2026-12-30), user: on the production host run `git pull`, then `.\run-backend-production.ps1` (migration 0046, the account logs in again). Check that it gets
+  "Ready" with its open orders, then place 0.01 lot `AUDJPYm` with a stop loss on the Demo account. - Low
 - MT5 accounts (2026-12-30): pass free margin, margin and leverage from the EA to the web; it shows "—" for them, for users' own MT5s too. - Low
 - Managed MT5 and a deploy that changes only the gateway (2026-12-30): the worker keeps running with its login. That is right as long as the old session stays valid; if an account hangs after
   such a deploy, disconnect and reconnect it on the web. - Low

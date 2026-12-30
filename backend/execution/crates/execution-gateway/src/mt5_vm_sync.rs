@@ -2166,6 +2166,15 @@ mod tests {
         .await
         .expect("seed the active fenced lease");
 
+        // What the worker sends for an account with open orders; its own test writes the same rows.
+        fn rows<Row: serde::de::DeserializeOwned>(family: &str) -> Vec<Row> {
+            let rows: Value = serde_json::from_str(include_str!(
+                "../../../../bridge/mt5_vm/testdata/open_account_rows.json"
+            ))
+            .expect("the worker's rows are JSON");
+            serde_json::from_value(rows[family].clone()).expect("the gateway knows every field")
+        }
+
         let observed_at_ms = now_ms() as i64;
         let submissions = vec![
             SnapshotSubmission {
@@ -2207,7 +2216,9 @@ mod tests {
                 family: SnapshotFamily::Positions,
                 result: SnapshotResult::Complete,
                 error_code: None,
-                payload: SnapshotPayload::Positions { positions: vec![] },
+                payload: SnapshotPayload::Positions {
+                    positions: rows("positions"),
+                },
             },
             SnapshotSubmission {
                 protocol_version: 1,
@@ -2221,7 +2232,7 @@ mod tests {
                 result: SnapshotResult::Complete,
                 error_code: None,
                 payload: SnapshotPayload::PendingOrders {
-                    pending_orders: vec![],
+                    pending_orders: rows("pending_orders"),
                 },
             },
             SnapshotSubmission {
@@ -2265,6 +2276,50 @@ mod tests {
         .await
         .expect("read the owner-scoped synchronized state");
         assert_eq!("ready", read_state["account"]["connectionStatus"]);
+        assert_eq!(2, read_state["positions"].as_array().map_or(0, Vec::len));
+        assert_eq!(
+            1,
+            read_state["pendingOrders"].as_array().map_or(0, Vec::len)
+        );
+
+        for (family, payload) in [
+            (
+                HistoryFamily::OrdersHistory,
+                HistoryPayload::OrdersHistory {
+                    orders: rows("orders"),
+                },
+            ),
+            (
+                HistoryFamily::Deals,
+                HistoryPayload::Deals {
+                    deals: rows("deals"),
+                },
+            ),
+        ] {
+            ingest_history_route(
+                State(state.clone()),
+                bearer_headers(&session_token),
+                Json(HistorySubmission {
+                    protocol_version: 1,
+                    worker_id: worker_id.clone(),
+                    session_generation: 1,
+                    account_id: account_id.clone(),
+                    lease_generation: 1,
+                    sync_sequence: 2,
+                    observed_at_ms,
+                    from_ms: observed_at_ms - 60_000,
+                    to_ms: observed_at_ms,
+                    covered_through_ms: Some(observed_at_ms),
+                    family,
+                    result: SnapshotResult::Complete,
+                    error_code: None,
+                    cursor: None,
+                    payload,
+                }),
+            )
+            .await
+            .expect("store the trade history of an account with open orders");
+        }
         let status = sqlx_core::query::query(
             "SELECT connection_status FROM execution_mt5_vm_accounts WHERE account_id = $1",
         )

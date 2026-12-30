@@ -147,6 +147,12 @@ def _required_decimal(value: Any, code: str) -> str:
     return rendered
 
 
+def _price(value: Any) -> str | None:
+    """MT5 writes 0.0 for a price that an order or a position does not have."""
+    rendered = _decimal(value)
+    return None if rendered is None or Decimal(rendered) == 0 else rendered
+
+
 def _ticket(value: Any) -> str:
     """Broker tickets stay opaque strings; they are identifiers, not numbers."""
     if value is None:
@@ -239,7 +245,7 @@ def normalize_position(position: Any) -> dict[str, Any]:
         "open_price": _required_decimal(
             getattr(position, "price_open", None), "MT5_POSITION_OPEN_PRICE_MISSING"
         ),
-        "current_price": _decimal(getattr(position, "price_current", None)),
+        "current_price": _price(getattr(position, "price_current", None)),
         "stop_loss": _decimal(getattr(position, "sl", None)),
         "take_profit": _decimal(getattr(position, "tp", None)),
         "swap": _decimal(getattr(position, "swap", None)),
@@ -264,7 +270,7 @@ def normalize_pending_order(order: Any) -> dict[str, Any]:
         "price_open": _required_decimal(
             getattr(order, "price_open", None), "MT5_ORDER_PRICE_MISSING"
         ),
-        "price_stop_limit": _decimal(getattr(order, "price_stoplimit", None)),
+        "price_stop_limit": _price(getattr(order, "price_stoplimit", None)),
         "stop_loss": _decimal(getattr(order, "sl", None)),
         "take_profit": _decimal(getattr(order, "tp", None)),
         "time_in_force": _TIME_IN_FORCE.get(_as_int(getattr(order, "type_time", None))),
@@ -297,7 +303,7 @@ def normalize_history_order(order: Any) -> dict[str, Any]:
         "price_open": _required_decimal(
             getattr(order, "price_open", None), "MT5_HISTORY_ORDER_PRICE_MISSING"
         ),
-        "price_current": _decimal(getattr(order, "price_current", None)),
+        "price_current": _price(getattr(order, "price_current", None)),
         "stop_loss": _decimal(getattr(order, "sl", None)),
         "take_profit": _decimal(getattr(order, "tp", None)),
         "placed_at_ms": _epoch_ms(getattr(order, "time_setup", None)),
