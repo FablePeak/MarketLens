@@ -13,66 +13,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-function Get-MT5BareMetalTaskArgumentsBoundary {
-  [CmdletBinding()]
-  param(
-    [Parameter(Mandatory = $true)][string]$LauncherPath,
-    [Parameter(Mandatory = $true)][string]$AgentPath,
-    [Parameter(Mandatory = $true)][string]$ConfigPath,
-    [Parameter(Mandatory = $true)][string]$ExpectedAgentSha256,
-    [Parameter(Mandatory = $true)][string]$ExpectedConfigSha256
-  )
-  foreach ($value in @($LauncherPath, $AgentPath, $ConfigPath)) {
-    if ([string]::IsNullOrWhiteSpace($value) -or $value.IndexOfAny([char[]]"`"`r`n`0") -ge 0) {
-      throw 'BAREMETAL_TASK_ARGUMENT_INVALID'
-    }
-  }
-  foreach ($hash in @($ExpectedAgentSha256, $ExpectedConfigSha256)) {
-    if ($hash -notmatch '^[A-Fa-f0-9]{64}$') {
-      throw 'BAREMETAL_TASK_ARGUMENT_INVALID'
-    }
-  }
-  return '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -AgentPath "{1}" -ConfigPath "{2}" -ExpectedAgentSha256 {3} -ExpectedConfigSha256 {4}' -f `
-    $LauncherPath, $AgentPath, $ConfigPath, `
-    $ExpectedAgentSha256.ToLowerInvariant(), $ExpectedConfigSha256.ToLowerInvariant()
-}
-
-function Assert-MT5BareMetalTaskContractBoundary {
-  [CmdletBinding()]
-  param(
-    [Parameter(Mandatory = $true)][object]$Task,
-    [Parameter(Mandatory = $true)][string]$WorkerIdentity,
-    [Parameter(Mandatory = $true)][string]$PowerShellPath,
-    [Parameter(Mandatory = $true)][string]$ExpectedArguments
-  )
-  $actions = @($Task.Actions)
-  $triggers = @($Task.Triggers)
-  if ($actions.Count -ne 1 -or $triggers.Count -ne 1 -or $null -eq $Task.Principal) {
-    throw 'BAREMETAL_TASK_CONTRACT_INVALID'
-  }
-  if (-not [string]::Equals(
-        [string]$actions[0].Execute,
-        $PowerShellPath,
-        [StringComparison]::OrdinalIgnoreCase
-      ) -or
-      [string]$actions[0].Arguments -cne $ExpectedArguments -or
-      -not [string]::Equals(
-        [string]$Task.Principal.UserId,
-        $WorkerIdentity,
-        [StringComparison]::OrdinalIgnoreCase
-      ) -or
-      [string]$Task.Principal.LogonType -cne 'Interactive' -or
-      [string]$Task.Principal.RunLevel -cne 'Limited' -or
-      -not [bool]$triggers[0].Enabled -or
-      -not [string]::Equals(
-        [string]$triggers[0].UserId,
-        $WorkerIdentity,
-        [StringComparison]::OrdinalIgnoreCase
-      ) -or
-      [string]$triggers[0].CimClass.CimClassName -cne 'MSFT_TaskLogonTrigger') {
-    throw 'BAREMETAL_TASK_CONTRACT_INVALID'
-  }
-}
+. (Join-Path $PSScriptRoot 'MT5TaskContract.ps1')
 
 function Get-MT5BareMetalWorkerStatusCore {
   [CmdletBinding()]
@@ -143,7 +84,8 @@ function Get-MT5BareMetalWorkerStatusCore {
     -WorkerIdentity $WorkerIdentity -PowerShellPath $PowerShellPath `
     -ExpectedArguments $expectedArguments
   $taskInfo = Get-ScheduledTaskInfo -TaskName $TaskName -ErrorAction Stop
-  $lastTaskResult = [int]$taskInfo.LastTaskResult
+  # Failures are above the range of [int], for example 0xC000013A for a closed window.
+  $lastTaskResult = [long]$taskInfo.LastTaskResult
   # Task Scheduler reports SCHED_S_TASK_RUNNING (0x00041301) while a
   # long-lived worker action is healthy and still executing.
   $healthyResults = @(0, 0x00041301)

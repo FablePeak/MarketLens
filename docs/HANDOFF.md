@@ -14,8 +14,12 @@ User: turn the managed MT5 worker on again and finish it. Code is done and pushe
   The old backend kept running. A first check (`98bfc23f`) only looked for the file `cl.exe`, said "can compile", and the build failed the same way: the file is there, but Rust also
   needs the Windows SDK and matching version files and calls any missing part "cl.exe not found". `build-production.ps1` now loads Microsoft's own environment (`vcvars64.bat`), compiles
   a test program in it and builds in it; else it uses `.tools`, else it names the missing part and the install command. On that host the C++ tools 14.44 are there and
-  the Windows SDK is missing (`stdio.h` not found). Next there: `.\build-production.ps1 -InstallCompiler` (the user runs it and allows it), then `.\run-backend-production.ps1`.
-  `-InstallCompiler` was tested here with a stand-in for Microsoft's installer, not with a real installation.
+  the Windows SDK is missing (`stdio.h` not found). the user installed it and the build passed there.
+- 2026-12-30, same host, next stop: `BAREMETAL_TASK_CONTRACT_INVALID` while the worker was installed; no service was replaced. Windows gives back the user of a task without the
+  computer name, and the check compared the spelling. Now compared by security id (`tools/mt5-baremetal/MT5TaskContract.ps1`, shared by installer and status check). Fixed with it, before
+  they were met: the task did not run on battery power; a failure code above `int` broke the status check; the runner waited for the worker before it started the API, so a worker that
+  does not start would have taken the website down. It now starts last, and a failure ends the run with the last lines of `worker.log` while the backend stays up.
+  Next there: `git pull` first (a running script does not pick up its own new version), then `.\run-backend-production.ps1`.
 - What was broken (it could never have worked): EA files went to `Terminal\MQL5` instead of `Terminal\<id>\MQL5`; the production wrapper only made dry runs; a second install
   needed an administrator; EA 1.26 read nothing from the pairing pipe (text mode); an old EA session hid the pairing; files MT5 rewrites were pinned by hash; with a
   downloaded update MT5 ended itself and asked for administrator rights.

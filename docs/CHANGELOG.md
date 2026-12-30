@@ -4,6 +4,13 @@ All notable changes to the MarketLens. Dates are UTC.
 
 ## [Unreleased]
 
+### Fix - The managed MT5 worker installs on a real Task Scheduler (2026-12-30)
+
+- The account of the task is compared by security id: Windows returns it without the computer name, so every installation ended with `BAREMETAL_TASK_CONTRACT_INVALID`.
+- The task also runs on battery power and has no window that can be closed; the status check reads result codes above `int`.
+- `run-backend-production.ps1` starts the worker after the API. A worker that does not start no longer keeps the website down.
+- Files Modified: `tools/mt5-baremetal/{MT5TaskContract,Install-MT5BareMetalWorker,Get-MT5BareMetalWorkerStatus}.ps1`, `run-backend-production.ps1`, `test_baremetal_worker_install.py`.
+
 ### Test - The date range specs for symbols and sequences pass again (2026-12-30)
 
 - Both specs were wrong, the app was not. No app code changed.

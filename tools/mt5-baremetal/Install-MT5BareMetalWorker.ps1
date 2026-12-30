@@ -38,6 +38,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'MT5TaskContract.ps1')
 $script:MarketLensPinnedMetaQuotesPublisher = 'CN=MetaQuotes Ltd., O=MetaQuotes Ltd., S=Lemesos, C=CY'
 
 function Assert-MT5BareMetalAbsolutePath {
@@ -703,68 +704,6 @@ function Write-MT5BareMetalConfigBoundary {
   }
 }
 
-function Get-MT5BareMetalTaskArgumentsBoundary {
-  [CmdletBinding()]
-  param(
-    [Parameter(Mandatory = $true)][string]$LauncherPath,
-    [Parameter(Mandatory = $true)][string]$AgentPath,
-    [Parameter(Mandatory = $true)][string]$ConfigPath,
-    [Parameter(Mandatory = $true)][string]$ExpectedAgentSha256,
-    [Parameter(Mandatory = $true)][string]$ExpectedConfigSha256
-  )
-  foreach ($value in @($LauncherPath, $AgentPath, $ConfigPath)) {
-    if ([string]::IsNullOrWhiteSpace($value) -or $value.IndexOfAny([char[]]"`"`r`n`0") -ge 0) {
-      throw 'BAREMETAL_TASK_ARGUMENT_INVALID'
-    }
-  }
-  foreach ($hash in @($ExpectedAgentSha256, $ExpectedConfigSha256)) {
-    if ($hash -notmatch '^[A-Fa-f0-9]{64}$') {
-      throw 'BAREMETAL_TASK_ARGUMENT_INVALID'
-    }
-  }
-  return '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -AgentPath "{1}" -ConfigPath "{2}" -ExpectedAgentSha256 {3} -ExpectedConfigSha256 {4}' -f `
-    $LauncherPath, $AgentPath, $ConfigPath, `
-    $ExpectedAgentSha256.ToLowerInvariant(), $ExpectedConfigSha256.ToLowerInvariant()
-}
-
-function Assert-MT5BareMetalTaskContractBoundary {
-  [CmdletBinding()]
-  param(
-    [Parameter(Mandatory = $true)][object]$Task,
-    [Parameter(Mandatory = $true)][string]$WorkerIdentity,
-    [Parameter(Mandatory = $true)][string]$PowerShellPath,
-    [Parameter(Mandatory = $true)][string]$ExpectedArguments
-  )
-  $actions = @($Task.Actions)
-  $triggers = @($Task.Triggers)
-  if ($actions.Count -ne 1 -or $triggers.Count -ne 1 -or $null -eq $Task.Principal) {
-    throw 'BAREMETAL_TASK_CONTRACT_INVALID'
-  }
-  $triggerClass = [string]$triggers[0].CimClass.CimClassName
-  if (-not [string]::Equals(
-        [string]$actions[0].Execute,
-        $PowerShellPath,
-        [StringComparison]::OrdinalIgnoreCase
-      ) -or
-      [string]$actions[0].Arguments -cne $ExpectedArguments -or
-      -not [string]::Equals(
-        [string]$Task.Principal.UserId,
-        $WorkerIdentity,
-        [StringComparison]::OrdinalIgnoreCase
-      ) -or
-      [string]$Task.Principal.LogonType -cne 'Interactive' -or
-      [string]$Task.Principal.RunLevel -cne 'Limited' -or
-      -not [bool]$triggers[0].Enabled -or
-      -not [string]::Equals(
-        [string]$triggers[0].UserId,
-        $WorkerIdentity,
-        [StringComparison]::OrdinalIgnoreCase
-      ) -or
-      $triggerClass -cne 'MSFT_TaskLogonTrigger') {
-    throw 'BAREMETAL_TASK_CONTRACT_INVALID'
-  }
-}
-
 function Register-MT5BareMetalTaskBoundary {
   [CmdletBinding()]
   param(
@@ -787,7 +726,9 @@ function Register-MT5BareMetalTaskBoundary {
     -ExpectedConfigSha256 $ExpectedConfigSha256
   $action = New-ScheduledTaskAction -Execute $PowerShellPath -Argument $arguments
   $principal = New-ScheduledTaskPrincipal -UserId $WorkerIdentity -LogonType Interactive -RunLevel Limited
+  # Windows would else not start the task on battery power, and end it when the power goes.
   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $WorkerIdentity
   Register-ScheduledTask -TaskName $TaskName -Action $action -Principal $principal `

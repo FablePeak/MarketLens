@@ -76,3 +76,18 @@ Measured with MT5 build 6333 and 6410 on Windows 10, 2026-12-30. No broker login
 - Cause: new folders there really lie in `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming`.
 - Do: set `$env:APPDATA` to the real place for such a test, or run it in the app's Terminal panel, which is outside; do not loosen the
   worker's check. MT5's updater fails inside the app with "The specified path does not exist". Added: 2026-12-30.
+
+### Compare Windows accounts by security id
+- Symptom: `BAREMETAL_TASK_CONTRACT_INVALID` on the first real installation; all tests with made-up task objects passed.
+- Cause: `Get-ScheduledTask` returns `Principal.UserId` as `Duong`, but `Triggers[0].UserId` as `HOST\Duong`. Its `LastTaskResult` is a `UInt32`, so `[int]` throws for most failures.
+- Do: `Test-MT5BareMetalSameAccountBoundary`; `[long]` for result codes; copy the shape of test objects from a real task (reading existing ones is enough).
+- Where: `tools/mt5-baremetal/MT5TaskContract.ps1`, `test_baremetal_worker_install.py`. Added: 2026-12-30.
+
+### Load a module before replacing its commands in a test
+- Symptom: a test with its own `Register-ScheduledTask` function registered a real task on the developer's PC.
+- Cause: the first use of another command of the module loads it, and its functions replace the ones of the test.
+- Do: `Import-Module` first, define the functions after it, and stop when `(Get-Command <name>).Source` is not empty. Added: 2026-12-30.
+
+### Start optional services after the website
+- Do: in `run-backend-production.ps1` the worker comes after the API's health checks, and its failure is reported at the end. Old services are already stopped at that point, so
+  an exception before the API starts takes the site down. New task settings need `-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries`. Added: 2026-12-30.

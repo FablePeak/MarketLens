@@ -19,7 +19,8 @@ No administrator is needed. It can be run again at any time. What it does:
    **Nobody logs in there**, and a click in it can disturb the setup; if that happened, run the setup again. A small probe EA then calls the
    gateway for real; without its answer the setup stops and says what to do by hand.
 3. Writes `bootstrap.token`, `managed-worker-install-input.json` and the `EXECUTION_MT5_*` worker keys in `backend\.env`.
-4. Runs `run-backend-production.ps1`, which builds and installs the worker as the Scheduled Task "MarketLens MT5 Worker" and starts it.
+4. Runs `run-backend-production.ps1`, which builds and installs the worker as the Scheduled Task "MarketLens MT5 Worker" and starts it after the backend.
+   If the worker does not start, the backend stays up and the run ends with the last lines of `worker.log`.
 
 `EXECUTION_MT5_IDENTITY_HMAC_KEY_FILE` must already be set; the backend does not start without it.
 

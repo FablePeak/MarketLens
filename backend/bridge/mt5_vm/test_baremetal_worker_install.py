@@ -631,6 +631,7 @@ class BareMetalWorkerInstallTests(unittest.TestCase):
             "$task=[pscustomobject]@{"
             "Actions=@([pscustomobject]@{Execute='C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';Arguments=$expectedArgs});"
             "Principal=[pscustomobject]@{UserId=$identity;LogonType='Interactive';RunLevel='Limited'};"
+            "Settings=[pscustomobject]@{DisallowStartIfOnBatteries=$false;StopIfGoingOnBatteries=$false};"
             "Triggers=@([pscustomobject]@{Enabled=$true;UserId=$identity;"
             "CimClass=[pscustomobject]@{CimClassName='MSFT_TaskLogonTrigger'}})};"
             "switch ($env:MT5_TASK_VARIANT) {"
@@ -639,6 +640,7 @@ class BareMetalWorkerInstallTests(unittest.TestCase):
             "'identity' {$task.Principal.UserId='HOST\\Other'};"
             "'logon' {$task.Principal.LogonType='Password'};"
             "'runlevel' {$task.Principal.RunLevel='Highest'};"
+            "'battery' {$task.Settings.DisallowStartIfOnBatteries=$true};"
             "'trigger' {$task.Triggers[0].CimClass.CimClassName='MSFT_TaskDailyTrigger'}};"
             "Assert-MT5BareMetalTaskContractBoundary -Task $task -WorkerIdentity $identity "
             "-PowerShellPath 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' "
@@ -647,13 +649,50 @@ class BareMetalWorkerInstallTests(unittest.TestCase):
         valid = self.run_powershell(command, extra_env={"MT5_TASK_VARIANT": "valid"})
         self.assertEqual(0, valid.returncode, valid.stderr)
         self.assertIn("VALID", valid.stdout)
-        for variant in ("action", "arguments", "identity", "logon", "runlevel", "trigger"):
+        for variant in ("action", "arguments", "identity", "logon", "runlevel", "battery", "trigger"):
             with self.subTest(variant=variant):
                 rejected = self.run_powershell(
                     command, extra_env={"MT5_TASK_VARIANT": variant}
                 )
                 self.assertNotEqual(0, rejected.returncode, rejected.stdout)
                 self.assertIn("BAREMETAL_TASK_CONTRACT_INVALID", rejected.stderr)
+
+    def test_registration_accepts_the_task_as_windows_gives_it_back(self) -> None:
+        # Real task objects, but nothing is registered: the two functions stand in for Task Scheduler,
+        # which returns the user of the task without the computer name. The module is loaded first: loaded
+        # later, on the first use of its other commands, it would replace the two and register a real task.
+        command = (
+            "$ErrorActionPreference='Stop';Set-StrictMode -Version Latest;Import-Module ScheduledTasks;"
+            ". $env:MT5_BAREMETAL_INSTALLER;"
+            "function Register-ScheduledTask { param($TaskName,$Action,$Principal,$Settings,$Trigger,[switch]$Force)"
+            " $Principal.UserId=$env:MT5_TASK_RETURNED_USER;"
+            " $script:task=New-ScheduledTask -Action $Action -Principal $Principal -Settings $Settings -Trigger $Trigger };"
+            "function Get-ScheduledTask { param($TaskName) $script:task };"
+            "$null=New-ScheduledTaskSettingsSet;"
+            "if ((Get-Command Register-ScheduledTask).Source) { throw 'TEST_WOULD_REGISTER_A_REAL_TASK' };"
+            "Register-MT5BareMetalTaskBoundary -TaskName 'MarketLens MT5 Worker Test' "
+            "-WorkerIdentity ([Security.Principal.WindowsIdentity]::GetCurrent().Name) "
+            "-PowerShellPath 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' "
+            "-LauncherPath 'C:\\Worker\\Start-MT5BareMetalWorker.ps1' "
+            "-AgentPath 'C:\\Worker\\mt5-vm-agent.exe' -ConfigPath 'C:\\Worker\\managed-worker.json' "
+            "-ExpectedAgentSha256 ('a'*64) -ExpectedConfigSha256 ('b'*64);Write-Output 'VALID'"
+        )
+        user = os.environ["USERNAME"]
+        for returned in (user, user.upper(), f"{os.environ['USERDOMAIN']}\\{user}"):
+            with self.subTest(returned=returned):
+                accepted = self.run_powershell(command, extra_env={"MT5_TASK_RETURNED_USER": returned})
+                self.assertEqual(0, accepted.returncode, accepted.stderr)
+                self.assertIn("VALID", accepted.stdout)
+        for returned in ("SYSTEM", "marketlens-no-such-user", "S-1-5-18"):
+            with self.subTest(returned=returned):
+                rejected = self.run_powershell(command, extra_env={"MT5_TASK_RETURNED_USER": returned})
+                self.assertNotEqual(0, rejected.returncode, rejected.stdout)
+                self.assertIn("BAREMETAL_TASK_CONTRACT_INVALID", rejected.stderr)
+
+    def test_a_worker_that_does_not_start_leaves_the_backend_running(self) -> None:
+        source = (ROOT / "run-backend-production.ps1").read_text(encoding="utf-8")
+        self.assertLess(source.index("Starting production Go API"), source.index("Starting the managed MT5 worker"))
+        self.assertLess(source.index("Backend production is ready."), source.index("throw \"The website and the backend run"))
 
     def test_launcher_rehashes_agent_and_config_before_execution(self) -> None:
         with tempfile.TemporaryDirectory() as raw_root:
@@ -764,10 +803,11 @@ class BareMetalWorkerInstallTests(unittest.TestCase):
                 "function Get-ScheduledTask {[pscustomobject]@{State=$env:MT5_STATUS_STATE;"
                 "Actions=@([pscustomobject]@{Execute=$env:MT5_STATUS_POWERSHELL;Arguments=$expectedArgs});"
                 "Principal=[pscustomobject]@{UserId=$identity;LogonType='Interactive';RunLevel='Limited'};"
+                "Settings=[pscustomobject]@{DisallowStartIfOnBatteries=$false;StopIfGoingOnBatteries=$false};"
                 "Triggers=@([pscustomobject]@{Enabled=$true;UserId=$identity;"
                 "CimClass=[pscustomobject]@{CimClassName='MSFT_TaskLogonTrigger'}})}};"
                 "function Get-ScheduledTaskInfo {[pscustomobject]@{LastTaskResult="
-                "[int]$env:MT5_STATUS_LAST_RESULT}};"
+                "[uint32]$env:MT5_STATUS_LAST_RESULT}};"
                 "Get-MT5BareMetalWorkerStatusCore -TaskName 'MarketLens MT5 Worker' "
                 "-WorkerIdentity $identity -PowerShellPath $env:MT5_STATUS_POWERSHELL "
                 "-LauncherPath $env:MT5_STATUS_LAUNCHER -AgentPath $env:MT5_STATUS_AGENT "
@@ -794,6 +834,10 @@ class BareMetalWorkerInstallTests(unittest.TestCase):
             failed = self.run_powershell(
                 command, extra_env={**env, "MT5_STATUS_LAST_RESULT": "1"}
             )
+            # 0xC000013A, a closed window: Windows reports results as unsigned numbers.
+            killed = self.run_powershell(
+                command, extra_env={**env, "MT5_STATUS_LAST_RESULT": "3221225786"}
+            )
 
         self.assertEqual(0, healthy.returncode, healthy.stderr)
         self.assertEqual("HEALTHY", json.loads(healthy.stdout)["status"])
@@ -805,13 +849,16 @@ class BareMetalWorkerInstallTests(unittest.TestCase):
         self.assertEqual("DEGRADED", json.loads(degraded.stdout)["status"])
         self.assertEqual(0, failed.returncode, failed.stderr)
         self.assertEqual("DEGRADED", json.loads(failed.stdout)["status"])
+        self.assertEqual(0, killed.returncode, killed.stderr)
+        self.assertEqual("DEGRADED", json.loads(killed.stdout)["status"])
         self.assertNotIn("bootstrap.token", healthy.stdout)
 
     def test_powershell_51_parser_accepts_all_operator_scripts(self) -> None:
         command = (
             "$ErrorActionPreference='Stop';Set-StrictMode -Version Latest;"
             "foreach ($path in @($env:MT5_BAREMETAL_INSTALLER,$env:MT5_BAREMETAL_LAUNCHER,"
-            "$env:MT5_BAREMETAL_STATUS)) {"
+            "$env:MT5_BAREMETAL_STATUS,"
+            "(Join-Path (Split-Path -Parent $env:MT5_BAREMETAL_STATUS) 'MT5TaskContract.ps1'))) {"
             "$null=[scriptblock]::Create((Get-Content -LiteralPath $path -Raw))};"
             "Write-Output 'PARSE_OK'"
         )

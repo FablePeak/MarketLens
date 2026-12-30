@@ -511,23 +511,6 @@ $gatewayHealth = Wait-ForJsonEndpoint -Uri "$($executionAdminUrl.TrimEnd('/'))/h
   $response.ok -eq $true -and $response.service -eq "execution-gateway"
 }
 
-$managedWorkerReadiness = $null
-if ($managedWorkerEnabled) {
-  $managedWorkerReadinessHelper = Join-Path $repoRoot "tools\mt5-baremetal\Ensure-MT5BareMetalWorkerReady.ps1"
-  if (-not (Test-Path -LiteralPath $managedWorkerReadinessHelper -PathType Leaf)) {
-    throw "Managed MT5 worker readiness helper is missing."
-  }
-  Write-Host "Ensuring managed MT5 worker infrastructure is ready..." -ForegroundColor Cyan
-  . $managedWorkerReadinessHelper
-  $managedWorkerReadiness = Invoke-MT5BareMetalWorkerReadiness `
-    -ReceiptPath $executionMt5ManagedWorkerReceiptFile `
-    -AdminUrl $executionAdminUrl `
-    -TimeoutSeconds 90
-  if ($null -eq $managedWorkerReadiness -or -not [bool]$managedWorkerReadiness.ready) {
-    throw "MANAGED_MT5_WORKER_READY_INVALID"
-  }
-}
-
 Write-Host "Starting production Go API..." -ForegroundColor Cyan
 $env:APP_ENV = "production"
 $apiProcess = Start-Process -FilePath $apiPath `
@@ -567,6 +550,25 @@ if (-not $SkipPublicHealthCheck) {
   } -TimeoutSeconds 30
 }
 
+# Last, and without an exception here: a worker that does not start must not keep the website down.
+$managedWorkerReadiness = $null
+$managedWorkerFailure = ""
+if ($managedWorkerEnabled) {
+  Write-Host "Starting the managed MT5 worker..." -ForegroundColor Cyan
+  try {
+    . (Join-Path $repoRoot "tools\mt5-baremetal\Ensure-MT5BareMetalWorkerReady.ps1")
+    $managedWorkerReadiness = Invoke-MT5BareMetalWorkerReadiness `
+      -ReceiptPath $executionMt5ManagedWorkerReceiptFile `
+      -AdminUrl $executionAdminUrl `
+      -TimeoutSeconds 90
+    if ($null -eq $managedWorkerReadiness -or -not [bool]$managedWorkerReadiness.ready) {
+      $managedWorkerFailure = "MANAGED_MT5_WORKER_READY_INVALID"
+    }
+  } catch {
+    $managedWorkerFailure = [string]$_.Exception.Message
+  }
+}
+
 Push-Location $repoRoot
 try {
   $commit = (& git rev-parse --short HEAD).Trim()
@@ -578,7 +580,9 @@ Write-Host "Commit: $commit"
 Write-Host "API PID: $($apiProcess.Id) | http://localhost:8080"
 Write-Host "Execution PID: $($gatewayProcess.Id) | EA $executionGatewayBind | admin $executionAdminBind"
 Write-Host "Execution accounts connected: $($gatewayHealth.connectedAccounts)"
-if ($managedWorkerEnabled) {
+if ($managedWorkerFailure) {
+  Write-Host "Managed MT5 worker: NOT running ($managedWorkerFailure)" -ForegroundColor Red
+} elseif ($managedWorkerEnabled) {
   Write-Host "Managed MT5 worker: $($managedWorkerReadiness.worker_id) | capacity=$($managedWorkerReadiness.capacity) | activeLeases=$($managedWorkerReadiness.active_leases) | taskStarted=$($managedWorkerReadiness.task_started)"
 } else {
   Write-Host "Managed MT5 worker: disabled (EXECUTION_MT5_MANAGED_WORKER_ENABLED=false)"
@@ -599,4 +603,10 @@ if ($oandaProcess) {
   Write-Host "OANDA stream PID: $($oandaProcess.Id) | ws://localhost:8767 | log: $oandaErr"
 } else {
   Write-Host "OANDA stream: disabled (OANDA_FEED_ENABLED is not true)"
+}
+if ($managedWorkerFailure) {
+  $managedWorkerLog = Join-Path (Split-Path -Parent $executionMt5ManagedWorkerReceiptFile) "logs\worker.log"
+  Write-Host "Last lines of ${managedWorkerLog}:" -ForegroundColor Yellow
+  Get-Content -LiteralPath $managedWorkerLog -Tail 12 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $_" }
+  throw "The website and the backend run, but the managed MT5 worker does not: $managedWorkerFailure"
 }
