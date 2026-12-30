@@ -10,6 +10,9 @@ User: turn the managed MT5 worker on again and finish it. Code is done and pushe
   After "Managed MT5 is on": web, Trade, Add, "Connect through the backend", type login, master password and server of a **Demo** account. Live is refused by design.
 - 2026-12-30, user: tried to log in in the MT5 window of the setup, which closed. That window is only the setup's check; the script now says so. How that run ended is not
   known (it was not on the dev computer); a click in the window can disturb it, then run the setup again.
+- 2026-12-30, user's run on the production host: steps 1 to 3 of the setup passed (real gateway, MT5 build 6410). The Rust build then stopped: `cl.exe` not found by `ring`/`aws-lc-sys`.
+  The old backend kept running. `build-production.ps1` now takes the toolchain in `.tools` when the computer's Rust is for MSVC and has no `cl.exe`, and otherwise names the
+  one command to install it. Why the same host could build on 2026-12-23 is not known; probably Rust was installed for another project since. Next there: `.\run-backend-production.ps1`.
 - What was broken (it could never have worked): EA files went to `Terminal\MQL5` instead of `Terminal\<id>\MQL5`; the production wrapper only made dry runs; a second install
   needed an administrator; EA 1.26 read nothing from the pairing pipe (text mode); an old EA session hid the pairing; files MT5 rewrites were pinned by hash; with a
   downloaded update MT5 ended itself and asked for administrator rights.

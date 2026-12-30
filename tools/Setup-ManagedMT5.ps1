@@ -384,6 +384,11 @@ function Invoke-ManagedMT5Setup {
   }
   if ([string]$health.service -cne 'execution-gateway') { throw "Another program answers at $GatewayOrigin." }
 
+  if (-not $NoStart) {
+    Write-SetupStep 'Checking that this computer can compile the backend'
+    & (Join-Path $script:SetupRepoRoot 'build-production.ps1') -CheckToolchain
+  }
+
   if (-not $SourceTerminal) { $SourceTerminal = Get-SetupEnvValue -BackendEnvPath $backendEnv -Name 'MT5_TERMINAL_PATH' }
   if (-not $SourceTerminal) { $SourceTerminal = 'C:\Program Files\MetaTrader 5\terminal64.exe' }
   $installRoot = Join-Path $Root $script:SlotId

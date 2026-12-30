@@ -9,6 +9,12 @@ All notable changes to the MarketLens. Dates are UTC.
 - Both specs were wrong, the app was not. No app code changed.
 - Files Modified: `tests/browser/dateRangeSymbol.spec.ts`, `tests/browser/dateRangeSequence.spec.ts`.
 
+### Fix - The backend build says at once when a compiler is missing (2026-12-30)
+
+- With Rust for MSVC but without `cl.exe`, the build uses the repository's toolchain in `.tools` if there is one, else it stops at the start and names the command that installs it.
+- `build-production.ps1 -CheckToolchain` only checks; the managed MT5 setup asks it before it opens MT5.
+- Files Modified: `build-production.ps1`, `tools/Setup-ManagedMT5.ps1`.
+
 ### Feature - Managed MT5 accounts: the worker is back, with one setup command (2026-12-30)
 
 - `tools\Setup-ManagedMT5.ps1` prepares a host: its own MT5 for the worker, access to the gateway proven by a real request, settings, install. `run-backend-production.ps1` keeps it current.

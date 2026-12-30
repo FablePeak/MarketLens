@@ -2,7 +2,9 @@
 param(
   [switch]$SkipMT5PythonSetup,
   [switch]$BackendOnly,
-  [switch]$StageApi
+  [switch]$StageApi,
+  # Only check that this computer can compile the backend; builds nothing.
+  [switch]$CheckToolchain
 )
 
 $ErrorActionPreference = "Stop"
@@ -40,6 +42,75 @@ function Get-BackendSetting {
     if ($parts[0].Trim() -eq $Name) { return $parts[1].Trim().Trim('"').Trim("'") }
   }
   return ""
+}
+
+function Resolve-GoPath {
+  $go = Get-Command go -ErrorAction SilentlyContinue
+  if ($go) { return $go.Source }
+  if (Test-Path "C:\Program Files\Go\bin\go.exe") { return "C:\Program Files\Go\bin\go.exe" }
+  throw "Go SDK not found. Install Go and rerun this script."
+}
+
+# The ring and aws-lc-sys crates contain C code, so Rust for MSVC also needs Microsoft's cl.exe.
+function Test-MsvcCompiler {
+  if (Get-Command cl.exe -ErrorAction SilentlyContinue) { return $true }
+  $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+  if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) { return $false }
+  foreach ($installation in @(& $vswhere -all -products * -property installationPath)) {
+    if (Get-Item -Path (Join-Path $installation "VC\Tools\MSVC\*\bin\Hostx64\x64\cl.exe") -ErrorAction SilentlyContinue) { return $true }
+  }
+  return $false
+}
+
+function Get-CargoHost {
+  param([Parameter(Mandatory = $true)][string]$CargoPath)
+  return [string](& $CargoPath -vV | Where-Object { $_ -like "host:*" } | ForEach-Object { $_.Substring(5).Trim() })
+}
+
+# Rust of this computer, else the repository's own (.tools, for Windows GNU with llvm-mingw as C compiler).
+function Resolve-RustToolchain {
+  $portableCargo = Join-Path $repoRoot ".tools\cargo\bin\cargo.exe"
+  $portableRustupHome = Join-Path $repoRoot ".tools\rustup"
+  $hasPortable = (Test-Path -LiteralPath $portableCargo -PathType Leaf) -and
+    (Test-Path -LiteralPath $portableRustupHome -PathType Container)
+
+  $cargo = Get-Command cargo.exe -ErrorAction SilentlyContinue
+  if (-not $cargo) { $cargo = Get-Command cargo -ErrorAction SilentlyContinue }
+  if ($cargo -and $cargo.Source -ne $portableCargo) {
+    if ((Get-CargoHost $cargo.Source) -notlike "*-msvc" -or (Test-MsvcCompiler)) {
+      return @{ Path = $cargo.Source; Prefix = @() }
+    }
+    if (-not $hasPortable) {
+      throw ("Rust on this computer needs Microsoft's C++ compiler (cl.exe), which is not installed. " +
+        "Install it once (several GB, asks for administrator rights), open a new PowerShell and run this again:`n`n" +
+        "winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --force --override " +
+        "`"--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended`"`n")
+    }
+    Write-Host "No Microsoft C++ compiler here; using the Rust toolchain in .tools." -ForegroundColor Yellow
+  }
+  if (-not $hasPortable) {
+    throw "Rust Cargo was not found. Install stable Rust or provision the repository toolchain."
+  }
+  $env:CARGO_HOME = Join-Path $repoRoot ".tools\cargo"
+  $env:RUSTUP_HOME = $portableRustupHome
+  $llvmBin = Get-ChildItem -LiteralPath (Join-Path $repoRoot ".tools\llvm-mingw") -Directory -ErrorAction SilentlyContinue |
+    ForEach-Object { Join-Path $_.FullName "bin" } |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Container } |
+    Select-Object -First 1
+  if ($llvmBin) {
+    $env:PATH = "$llvmBin;$($env:CARGO_HOME)\bin;$env:PATH"
+  }
+  return @{ Path = $portableCargo; Prefix = @("+stable-x86_64-pc-windows-gnu") }
+}
+
+# Before anything is installed or built: a missing compiler should not show up after minutes.
+$goPath = Resolve-GoPath
+$rust = Resolve-RustToolchain
+$cargoPath = $rust.Path
+$cargoPrefix = $rust.Prefix
+if ($CheckToolchain) {
+  Write-Host "This computer can compile the backend (Go: $goPath, Rust: $cargoPath $cargoPrefix)." -ForegroundColor Green
+  return
 }
 
 if (-not $SkipMT5PythonSetup) {
@@ -92,15 +163,6 @@ if ((Get-BackendSetting "FXCM_FEED_ENABLED") -eq "true") {
   if ($LASTEXITCODE -ne 0) { throw "FXCM Python dependency check failed (exit $LASTEXITCODE)." }
 }
 
-$go = Get-Command go -ErrorAction SilentlyContinue
-if (-not $go -and (Test-Path "C:\Program Files\Go\bin\go.exe")) {
-  $goPath = "C:\Program Files\Go\bin\go.exe"
-} elseif ($go) {
-  $goPath = $go.Source
-} else {
-  throw "Go SDK not found. Install Go and rerun this script."
-}
-
 Write-Host "Building Go API..." -ForegroundColor Cyan
 Push-Location $backendDir
 try {
@@ -113,33 +175,6 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Go API build failed (exit $LASTEXITCODE)." }
 } finally {
   Pop-Location
-}
-
-$cargo = Get-Command cargo.exe -ErrorAction SilentlyContinue
-if (-not $cargo) { $cargo = Get-Command cargo -ErrorAction SilentlyContinue }
-$cargoPath = if ($cargo) { $cargo.Source } else { "" }
-$cargoPrefix = @()
-if (-not $cargoPath) {
-  $portableCargo = Join-Path $repoRoot ".tools\cargo\bin\cargo.exe"
-  $portableRustupHome = Join-Path $repoRoot ".tools\rustup"
-  if ((Test-Path -LiteralPath $portableCargo -PathType Leaf) -and
-      (Test-Path -LiteralPath $portableRustupHome -PathType Container)) {
-    $cargoPath = $portableCargo
-    $env:CARGO_HOME = Join-Path $repoRoot ".tools\cargo"
-    $env:RUSTUP_HOME = $portableRustupHome
-    $cargoPrefix = @("+stable-x86_64-pc-windows-gnu")
-    $llvmRoot = Join-Path $repoRoot ".tools\llvm-mingw"
-    $llvmBin = Get-ChildItem -LiteralPath $llvmRoot -Directory -ErrorAction SilentlyContinue |
-      ForEach-Object { Join-Path $_.FullName "bin" } |
-      Where-Object { Test-Path -LiteralPath $_ -PathType Container } |
-      Select-Object -First 1
-    if ($llvmBin) {
-      $env:PATH = "$llvmBin;$($env:CARGO_HOME)\bin;$env:PATH"
-    }
-  }
-}
-if (-not $cargoPath) {
-  throw "Rust Cargo was not found. Install stable Rust or provision the repository toolchain."
 }
 
 Write-Host "Building Rust execution gateway and managed worker..." -ForegroundColor Cyan

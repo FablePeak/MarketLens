@@ -154,3 +154,9 @@
   another program can change while a tool action runs.
 - Do: instrument those APIs in the page before blaming app code; only a recorded call with a
   stack is a page write. Added: 2026-12-09.
+
+### Check compilers before the first step a user can see
+- Symptom: a setup on the production host opened MT5 windows for a minute, then failed in the Rust build with "failed to find tool cl.exe".
+- Cause: `ring` and `aws-lc-sys` compile C. Rust for MSVC on the PATH is taken before the toolchain in `.tools`, also when no C++ compiler is installed.
+- Do: `build-production.ps1 -CheckToolchain` first in any script that ends in a build; let the message carry the exact install command.
+- Where: `build-production.ps1` `Resolve-RustToolchain`, `Test-MsvcCompiler`. Added: 2026-12-30.

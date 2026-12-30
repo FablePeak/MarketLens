@@ -23,6 +23,11 @@ No administrator is needed. It can be run again at any time. What it does:
 
 `EXECUTION_MT5_IDENTITY_HMAC_KEY_FILE` must already be set; the backend does not start without it.
 
+If step 4 stops with an error, steps 1 to 3 are done and need not be repeated: fix it and run `.\run-backend-production.ps1`.
+
+The build needs Go and Rust. Rust for MSVC also needs Microsoft's C++ compiler (`cl.exe`); `.\build-production.ps1 -CheckToolchain` says whether this
+computer has all of it and how to install what is missing. The setup asks this first.
+
 ## Connect an account
 
 On the web: Trade, Add, "Connect through the backend", then login, master password and exact server name of a Demo account. The password goes from the
