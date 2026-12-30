@@ -2,7 +2,7 @@
 import { atom, getDefaultStore, type Atom, type Getter } from "jotai";
 import { useAtomValue } from "jotai";
 import { useMemo } from "react";
-import type { Candle, MarketQuote, OrderPrefill, OrderRequest, Position } from "@/types";
+import type { Candle, MarketQuote, OrderPrefill, OrderRequest, Position, Side } from "@/types";
 import {
   checkExit,
   checkPendingTrigger,
@@ -101,19 +101,40 @@ export function quoteMark(quote: MarketQuote | undefined): number | null {
 }
 
 /**
- * The latest price of a symbol: its live quote, else what came last, the quote
- * or the candle of a chart with this symbol. The Trade page takes the chart off
- * the page: its candle stands still there, and a quiet market has no live quote.
+ * What a buyer pays while the candles are at `price`: the spread of the symbol's
+ * last quote comes on top. A feed without bid and ask has one price for both.
  */
-function latestMark(get: Getter, symbol: string): { price: number; time: number } | null {
-  const market = positionMarket(symbol);
-  const quote = get(marketQuoteAtom(market));
+function buyPrice(price: number, quote: MarketQuote | undefined): number {
+  if (!quote?.bid || !quote.ask || !(quote.ask > quote.bid)) return price;
+  // 1.00001 + 1.00002 - 1.00001 is 1.0000199999999997.
+  return Number((price + quote.ask - quote.bid).toPrecision(12));
+}
+
+const closingSide = (position: Position): Side => (position.side === "long" ? "short" : "long");
+
+/**
+ * The latest price for a buy ("long") or a sell of a symbol: its live quote, else
+ * what came last, the quote or the candle of a chart with this symbol. The Trade
+ * page takes the chart off the page: its candle stands still there, and a quiet
+ * market has no live quote.
+ */
+function latestMark(get: Getter, symbol: string, side: Side): { price: number; time: number } | null {
+  const quote = get(marketQuoteAtom(positionMarket(symbol)));
+  const mark = latestBid(get, symbol, quote);
+  return mark && side === "long" ? { ...mark, price: buyPrice(mark.price, quote) } : mark;
+}
+
+function latestBid(
+  get: Getter,
+  symbol: string,
+  quote: MarketQuote | undefined,
+): { price: number; time: number } | null {
   const price = quoteMark(quote);
   const quoted = quote && price
     ? { price, time: Math.floor(quote.timestamp / 1000) }
     : null;
   if (quote && quoted && isLiveAlertQuote(quote.timestamp, Date.now())) return quoted;
-  if (get(priceAtom) <= 0 || market !== positionMarket(get(tradeSymbolAtom))) return quoted;
+  if (get(priceAtom) <= 0 || positionMarket(symbol) !== positionMarket(get(tradeSymbolAtom))) return quoted;
   // A feed can repeat a quote from before the candle.
   const quoteIsLater = quote && quoted &&
     quote.timestamp > get(quoteTimeAtCandleAtom) && quoted.time >= get(timeAtom);
@@ -122,12 +143,13 @@ function latestMark(get: Getter, symbol: string): { price: number; time: number 
 
 const tradePriceAtoms = new Map<string, Atom<number>>();
 
-/** The price a simulator order of this symbol gets now; 0 without one. */
-export function tradePriceAtom(symbol: string): Atom<number> {
-  const cached = tradePriceAtoms.get(symbol);
+/** The price a simulator order of this symbol and side gets now; 0 without one. */
+export function tradePriceAtom(symbol: string, side: Side): Atom<number> {
+  const key = `${side}:${symbol}`;
+  const cached = tradePriceAtoms.get(key);
   if (cached) return cached;
-  const selected = atom((get) => latestMark(get, symbol)?.price ?? 0);
-  tradePriceAtoms.set(symbol, selected);
+  const selected = atom((get) => latestMark(get, symbol, side)?.price ?? 0);
+  tradePriceAtoms.set(key, selected);
   return selected;
 }
 
@@ -162,14 +184,24 @@ export const setTradeMarketAtom = atom(
   },
 );
 
-/** Refresh the marks of one symbol's positions and process their pending/exit triggers. */
+/**
+ * Refresh the marks of one symbol's positions and process their pending/exit
+ * triggers. Candles are bids: whatever buys (a long's entry, a short's exit) is
+ * judged by the same candle at the ask.
+ */
 export const advancePositionsAtom = atom(
   null,
   (get, set, payload: { symbol: string; candle: Candle }) => {
     const { symbol, candle } = payload;
-    const price = candle.close;
-
     const market = positionMarket(symbol);
+    const quote = get(marketQuoteAtom(market));
+    const buyCandle: Candle = {
+      ...candle,
+      open: buyPrice(candle.open, quote),
+      high: buyPrice(candle.high, quote),
+      low: buyPrice(candle.low, quote),
+      close: buyPrice(candle.close, quote),
+    };
     const isOwn = (position: Position) => positionMarket(position.symbol) === market;
     const current = get(positionsAtom);
     const justClosed: Position[] = [];
@@ -179,7 +211,7 @@ export const advancePositionsAtom = atom(
       let p = position;
       if ((p.status !== "open" && p.status !== "pending") || !isOwn(p)) return p;
       if (p.status === "pending") {
-        const trig = checkPendingTrigger(p, candle);
+        const trig = checkPendingTrigger(p, p.side === "long" ? buyCandle : candle);
         if (trig?.type === "fill") {
           p = {
             ...p,
@@ -199,9 +231,10 @@ export const advancePositionsAtom = atom(
       }
       if (p.status !== "open") return p;
 
-      const exit = checkExit(p, candle);
+      const exitCandle = p.side === "long" ? candle : buyCandle;
+      const exit = checkExit(p, exitCandle);
       if (!exit) {
-        const unrealizedPnl = unrealized(p, price);
+        const unrealizedPnl = unrealized(p, exitCandle.close);
         return unrealizedPnl === p.unrealizedPnl ? p : { ...p, unrealizedPnl };
       }
       const pnl = realizedFor(p, exit.price, p.remaining);
@@ -248,7 +281,7 @@ export const advancePositionsAtom = atom(
 export const placeOrderAtom = atom(null, (get, set, order: OrderRequest) => {
   const symbol = order.symbol || get(tradeSymbolAtom);
   // The chart may still hold the candle of the symbol shown before.
-  const mark = latestMark(get, symbol);
+  const mark = latestMark(get, symbol, order.side);
   const price = mark?.price ?? 0;
   const time = mark?.time ?? get(timeAtom);
   const equity = get(equityAtom);
@@ -281,6 +314,10 @@ export const placeOrderAtom = atom(null, (get, set, order: OrderRequest) => {
       : [],
     notes: order.notes,
   };
+  // The spread is lost at once, also when no quote comes for a while.
+  if (isMarket) {
+    pos.unrealizedPnl = unrealized(pos, latestMark(get, symbol, closingSide(pos))?.price ?? price);
+  }
 
   set(positionsAtom, [pos, ...get(positionsAtom)]);
   syncPosition(get(activeSimAccountAtom)?.id, pos, true);
@@ -298,7 +335,7 @@ export const closePositionAtom = atom(
     const current = get(positionsAtom);
     const open = current.find((x) => x.id === id);
     if (!open || open.status !== "open") return;
-    const mark = latestMark(get, open.symbol);
+    const mark = latestMark(get, open.symbol, closingSide(open));
     if (!mark) {
       set(pushToastAtom, noPriceToast(open.symbol));
       return;

@@ -13,6 +13,7 @@ async function ticketFollowsTheMarket(page: Page) {
   const header = ticket.locator("header .tabular").first();
   const number = async (text: Promise<string>) => Number((await text).replace(/[^\d.]/g, ""));
   const bid = () => number(ticket.getByRole("button", { name: /^Sell/ }).innerText());
+  const ask = () => number(ticket.getByRole("button", { name: /^Buy/ }).innerText());
   const shown = () => number(header.innerText());
   const size = () => number(ticket.locator("dl > div").filter({ hasText: /^Size/ }).locator("dd").innerText());
   await ticket.getByRole("textbox", { name: "Stop loss", exact: true }).fill("1.05");
@@ -24,26 +25,42 @@ async function ticketFollowsTheMarket(page: Page) {
   expect(quoted).not.toBe(chartPrice);
   await expect.poll(bid).toBe(quoted);
   expect(await shown()).toBe(quoted);
-  expect(Math.abs(await size() / (risk / (quoted - 1.05)) - 1)).toBeLessThan(0.001);
+  const asked = await ask();
+  expect(asked).toBeGreaterThan(quoted);
+  expect(Math.abs(await size() / (risk / (asked - 1.05)) - 1)).toBeLessThan(0.0001);
 
   // No tick for longer than a quote counts as live.
   await market.advance(180, { quotes: false });
   await ticket.getByRole("button", { name: /^Buy/ }).click();
   await page.getByRole("tab", { name: /^Positions/ }).click();
-  return quoted.toFixed(5);
+  return { bid: quoted.toFixed(5), ask: asked.toFixed(5) };
 }
 
 test("the ticket and its order follow the market without a chart", async ({ page }) => {
-  const quoted = await ticketFollowsTheMarket(page);
+  const shown = await ticketFollowsTheMarket(page);
   const row = page.getByRole("row", { name: /EURUSDM/i }).filter({ has: page.getByTitle("Close 100%") });
-  await expect(row).toContainText(quoted);
+  await expect(row).toContainText(shown.ask);
+
+  await test.step("a trade costs the spread, also a short", async () => {
+    // Sizes are near 3300 units and the spread is 0.00001. No quote comes: only the spread is lost.
+    const equity = async () => Number((await page.locator('[aria-label="Account summary"] dd').first().innerText()).replace(/[^\d.]/g, ""));
+    await expect(row).toContainText("0.03");
+    await row.getByTitle("Close 100%").click();
+    await expect.poll(equity).toBe(9_999.97);
+    await page.getByRole("textbox", { name: "Stop loss", exact: true }).fill("1.11");
+    await page.locator("[data-order-ticket]").getByRole("button", { name: /^Sell/ }).click();
+    await expect(row).toContainText(shown.bid);
+    await expect(row).toContainText("0.03");
+    await row.getByTitle("Close 100%").click();
+    await expect.poll(equity).toBeCloseTo(9_999.93, 1);
+  });
 });
 
 test.describe("on a phone", () => {
   test.use({ deviceScaleFactor: 3, hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
   test("the ticket and its order follow the market without a chart", async ({ page }) => {
-    const quoted = await ticketFollowsTheMarket(page);
-    await expect(page.locator(".mobile-trade-content")).toContainText(quoted);
+    const { ask } = await ticketFollowsTheMarket(page);
+    await expect(page.locator(".mobile-trade-content")).toContainText(ask);
   });
 });

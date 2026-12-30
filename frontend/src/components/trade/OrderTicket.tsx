@@ -97,7 +97,8 @@ export function OrderTicket({
   const symbol = useAtomValue(symbolAtom);
   // Only MT5 sizing without a quote falls back to the chart's price.
   const price = useAtomValue(priceAtom);
-  const paperPrice = useAtomValue(tradePriceAtom(symbol));
+  const paperPrice = useAtomValue(tradePriceAtom(symbol, "short"));
+  const paperBuyPrice = useAtomValue(tradePriceAtom(symbol, "long"));
   const equity = useAtomValue(equityAtom);
   const orderPrefill = useAtomValue(orderPrefillAtom);
   const place = useSetAtom(placeOrderAtom);
@@ -115,7 +116,9 @@ export function OrderTicket({
   const isolatedReplay = Boolean(useReplayClientProjection().snapshot);
   const replayMode = replayTrading.active && executionMode === "simulator";
   const replayPreparing = isolatedReplay && !replayMode;
+  // The header shows the bid, as the chart does; only a buy pays the ask.
   const simulatorPrice = replayMode ? replayTrading.price : paperPrice;
+  const simulatorBuyPrice = replayMode ? replayTrading.price : paperBuyPrice;
   const simulatorEquity = replayMode
     ? replayTrading.account?.equity ?? equity
     : equity;
@@ -154,14 +157,16 @@ export function OrderTicket({
   const buildOrder = (side: Side) =>
     ticketOrder({ symbol, type, entry, sl, tp, riskUnit, risk }, side);
 
+  const simulatorSide = plannedSide ?? "long";
+  const simulatorEntry = simulatorSide === "long" ? simulatorBuyPrice : simulatorPrice;
   const simulatorMetrics = useMemo(
     () =>
       computeRisk(
-        ticketOrder({ symbol, type, entry, sl, tp, riskUnit, risk }, "long"),
-        simulatorPrice,
+        ticketOrder({ symbol, type, entry, sl, tp, riskUnit, risk }, simulatorSide),
+        simulatorEntry,
         simulatorEquity,
       ),
-    [symbol, type, entry, sl, tp, riskUnit, risk, simulatorPrice, simulatorEquity],
+    [symbol, type, entry, sl, tp, riskUnit, risk, simulatorSide, simulatorEntry, simulatorEquity],
   );
   const activeSymbolInfo = mt5SymbolInfo[symbol];
   const sizingSymbolInfo = useMemo(
@@ -437,8 +442,9 @@ export function OrderTicket({
 
   const liveMode = executionMode === "mt5";
   const hasPrice = simulatorPrice > 0;
-  const bidPrice = replayMode ? simulatorPrice : quote?.bid ?? simulatorPrice;
-  const askPrice = replayMode ? simulatorPrice : quote?.ask ?? simulatorPrice;
+  // The simulator's buttons show the price that fills.
+  const bidPrice = liveMode ? quote?.bid ?? simulatorPrice : simulatorPrice;
+  const askPrice = liveMode ? quote?.ask ?? simulatorPrice : simulatorBuyPrice;
   const spread =
     !replayMode && quote?.bid != null && quote?.ask != null
       ? Math.max(0, quote.ask - quote.bid)

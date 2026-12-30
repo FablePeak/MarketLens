@@ -48,8 +48,8 @@ function tick(next: Candle, symbol = "EURUSD") {
   store.set(trade.setTradeMarketAtom, { symbol, candle: next });
 }
 
-function quote(symbol: string, bid: number, timestamp = Date.now()) {
-  store.set(market.updateQuoteAtom, { symbol, last: bid + 1, bid, change: 0, changePct: 0, volume: 0, timestamp });
+function quote(symbol: string, bid: number, timestamp = Date.now(), ask?: number) {
+  store.set(market.updateQuoteAtom, { symbol, last: bid + 1, bid, ask, change: 0, changePct: 0, volume: 0, timestamp });
 }
 
 test("candle updates that change no position do not notify its readers", () => {
@@ -184,7 +184,7 @@ test("without a chart the price is the last quote, also in a quiet market", () =
   publish();
   const quiet = (seconds: number) => Date.now() - 5 * 60_000 + seconds * 1000;
   const barTime = Math.floor(quiet(0) / 1000);
-  const shown = () => store.get(trade.tradePriceAtom("NZDUSD"));
+  const shown = () => store.get(trade.tradePriceAtom("NZDUSD", "short"));
   const order = { symbol: "NZDUSD", side: "long", type: "market", riskPct: 1, quantity: 1 } as const;
 
   quote("NZDUSD", 60, quiet(0));
@@ -209,6 +209,62 @@ test("without a chart the price is the last quote, also in a quiet market", () =
   assert.equal(shown(), 62, "the candle of another symbol is no price");
 });
 
+test("a buy pays the ask and a sell gets the bid, at the entry and at the close", () => {
+  publish();
+  const order = { symbol: "EURGBP", type: "market", riskPct: 1, quantity: 1 } as const;
+  const read = () => store.get(trade.positionsAtom)[0];
+  quote("EURGBP", 0.85018, Date.now(), 0.85018 + 0.00012);
+  assert.equal(store.get(trade.tradePriceAtom("EURGBP", "long")), 0.8503);
+  assert.equal(store.get(trade.tradePriceAtom("EURGBP", "short")), 0.85018);
+  store.set(trade.placeOrderAtom, { ...order, side: "long" });
+  assert.equal(read().entry, 0.8503, "the price on the button, without a rounding rest");
+
+  quote("EURGBP", 100, Date.now(), 102);
+  store.set(trade.placeOrderAtom, { ...order, side: "long" });
+  assert.deepEqual([read().entry, read().fills[0].price, read().unrealizedPnl], [102, 102, -2]);
+  store.set(trade.closePositionAtom, { id: read().id });
+  assert.equal(read().realizedPnl, -2);
+
+  store.set(trade.placeOrderAtom, { ...order, side: "short", quantity: 2 });
+  assert.deepEqual([read().entry, read().unrealizedPnl], [100, -4]);
+  store.set(trade.closePositionAtom, { id: read().id, fraction: 0.5 });
+  assert.deepEqual([read().fills[1].price, read().realizedPnl, read().unrealizedPnl], [102, -2, -2]);
+
+  // The chart's candle is newer than the quote: it is a bid, the last spread comes on top.
+  quote("EURGBP", 100, Date.now() - 10 * 60_000, 102);
+  tick(candle(Math.floor(Date.now() / 1000), 90), "EURGBP");
+  assert.equal(read().unrealizedPnl, 8);
+  store.set(trade.closePositionAtom, { id: read().id });
+  assert.deepEqual([read().fills[2].price, read().realizedPnl], [92, 6]);
+});
+
+test("buy orders and the exits of a short wait for the ask, those of a long for the bid", () => {
+  const pending: Partial<Position> = { status: "pending", fills: [] };
+  const reached = (side: Position["side"], patch: Partial<Position>, bid: number) => {
+    publish(position("a", { symbol: "EURCHF", side, ...patch }));
+    quote("EURCHF", bid, Date.now(), bid + 2);
+    tick(candle(20, bid), "EURCHF");
+    const [after] = store.get(trade.positionsAtom);
+    return after.fills.length > (patch.fills ?? [1]).length ? after.fills.at(-1)!.price : null;
+  };
+  // [side, order or bracket, last bid that does nothing, bid that reaches it, price]
+  const cases: [Position["side"], Partial<Position>, number, number, number][] = [
+    ["long", { ...pending, type: "limit", entry: 98 }, 97, 96, 98],
+    ["long", { ...pending, type: "stop", entry: 105 }, 102, 103, 105],
+    ["short", { stopLoss: 110 }, 107, 108, 110],
+    ["short", { takeProfit: 90 }, 89, 88, 90],
+    ["short", { ...pending, type: "limit", entry: 105 }, 104, 105, 105],
+    ["short", { ...pending, type: "stop", entry: 98 }, 99, 98, 98],
+    ["long", { stopLoss: 95 }, 96, 95, 95],
+    ["long", { takeProfit: 108 }, 107, 108, 108],
+  ];
+  for (const [side, patch, before, at, price] of cases) {
+    const name = `${side} ${JSON.stringify(patch)}`;
+    assert.equal(reached(side, patch, before), null, `${name} at ${before}`);
+    assert.equal(reached(side, patch, at), price, `${name} at ${at}`);
+  }
+});
+
 test("positions follow the live quotes of their own symbol", () => {
   publish(position("a", { symbol: "USDJPY", stopLoss: 95 }), position("b"));
   assert.equal(store.get(trade.livePositionSymbolsAtom), "EURUSD,USDJPY");
@@ -223,6 +279,12 @@ test("positions follow the live quotes of their own symbol", () => {
   quote("USDJPY", 94);
   assert.deepEqual([read().status, read().realizedPnl], ["closed", -10]);
   assert.equal(store.get(trade.positionsAtom)[1].status, "open");
+
+  publish(position("short", { symbol: "USDJPY", side: "short" }));
+  quote("USDJPY", 90, Date.now(), 91);
+  assert.equal(read().unrealizedPnl, 18, "a short is bought back at the ask");
+  quote("USDJPY", 90, Date.now(), 93);
+  assert.equal(read().unrealizedPnl, 14, "also when only the spread changes");
 
   stop();
   assert.deepEqual(store.get(market.subRefsAtom), {});
