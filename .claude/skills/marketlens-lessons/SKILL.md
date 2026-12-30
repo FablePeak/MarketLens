@@ -19,6 +19,7 @@ add the lesson (see "Adding a lesson" below). The skill is meant to grow.
 | Dialogs, toasts, menus, icons, `tv-*` classes, Tailwind, mobile layout, rewriting a component | [references/ui-and-css.md](references/ui-and-css.md) |
 | Playwright specs, unit tests, flaky tests, `tsconfig.test.json`, dev server for tests | [references/testing.md](references/testing.md) |
 | Comparing behaviour with tradingview.com, measuring the real thing | [references/tradingview-parity.md](references/tradingview-parity.md) |
+| Managed MT5 worker, the EA and its pairing pipe, `tools/*.ps1`, MT5 as a program (updates, Options, WebRequest) | [references/mt5-managed-worker.md](references/mt5-managed-worker.md) |
 | Shell/Windows/tool quirks, local toolchain paths, dead-code scans | [references/tooling.md](references/tooling.md) |
 | Any React component or hook (React Compiler: what it skips, what it caches wrongly, `"use no memo"`) | [references/react-compiler.md](references/react-compiler.md) |
 

@@ -201,9 +201,9 @@ $executionMt5VmBootstrapToken = Get-BackendEnvValue "EXECUTION_MT5_VM_BOOTSTRAP_
 $executionMt5IdentityHmacKeyFile = Get-BackendEnvValue "EXECUTION_MT5_IDENTITY_HMAC_KEY_FILE"
 $executionMt5ManagedWorkerReceiptFile = Get-BackendEnvValue "EXECUTION_MT5_MANAGED_WORKER_RECEIPT_FILE"
 $executionMt5ManagedWorkerInstallInputFile = Get-BackendEnvValue "EXECUTION_MT5_MANAGED_WORKER_INSTALL_INPUT_FILE"
-# Temporary switch: the managed MT5 worker (backend\bridge\mt5_vm) is disabled by default so the
-# backend can be built and started without the worker install/receipt/readiness gates.
-# Set EXECUTION_MT5_MANAGED_WORKER_ENABLED=true in backend\.env to restore the full gate.
+# The managed MT5 worker logs in to accounts for users who connect with login/password/server.
+# tools\Setup-ManagedMT5.ps1 prepares this host once and sets the switch; without it the backend
+# starts without the worker.
 $executionMt5ManagedWorkerEnabledRaw = Get-BackendEnvValue "EXECUTION_MT5_MANAGED_WORKER_ENABLED"
 switch -Regex ($executionMt5ManagedWorkerEnabledRaw.ToLowerInvariant()) {
   '^(|0|false|no|off)$' { $managedWorkerEnabled = $false; break }
@@ -315,9 +315,10 @@ if (-not $SkipBuild) {
 $managedWorkerAutoInstallStatus = "existing-receipt"
 if (-not $managedWorkerEnabled) {
   $managedWorkerAutoInstallStatus = "disabled"
-  Write-Host "Managed MT5 worker (mt5_vm) is disabled; skipping install, receipt and readiness gates." -ForegroundColor Yellow
+  Write-Host "Managed MT5 worker is not set up on this host (tools\Setup-ManagedMT5.ps1); starting without it." -ForegroundColor Yellow
   Remove-Item Env:EXECUTION_MT5_MANAGED_WORKER_RECEIPT_FILE -ErrorAction SilentlyContinue
-} elseif ([string]::IsNullOrWhiteSpace($executionMt5ManagedWorkerReceiptFile)) {
+} elseif ($managedWorkerArtifactsBuilt -or [string]::IsNullOrWhiteSpace($executionMt5ManagedWorkerReceiptFile)) {
+  # Every build may bring a new worker, adapter or EA; the installer adopts an install that is current.
   if ($SkipBuild) {
     throw "MANAGED_MT5_WORKER_RECEIPT_REQUIRED: A valid managed-worker receipt is required before runtime startup. Automatic worker installation is disabled in -SkipBuild mode."
   }
@@ -406,7 +407,10 @@ if (-not (Test-Path -LiteralPath $terminalPath -PathType Leaf)) {
   throw "The market-data MetaTrader 5 terminal was not found at: $terminalPath"
 }
 $env:MT5_TERMINAL_PATH = $terminalPath
-if (-not (Get-Process -Name "terminal64" -ErrorAction SilentlyContinue)) {
+# By path: the managed worker runs its own MT5, which must not pass for the market-data terminal.
+$marketDataTerminal = @(Get-CimInstance Win32_Process -Filter "Name = 'terminal64.exe'" |
+  Where-Object { [string]::Equals([string]$_.ExecutablePath, $terminalPath, [StringComparison]::OrdinalIgnoreCase) })
+if ($marketDataTerminal.Count -eq 0) {
   Write-Host "Starting the configured MetaTrader 5 market-data terminal..." -ForegroundColor Cyan
   Start-Process -FilePath $terminalPath `
     -WorkingDirectory (Split-Path -Parent $terminalPath) `

@@ -6,10 +6,9 @@ connector.
 
 The current managed deployment is the Revision 15 one-host bare-metal path. It
 reuses `phase1_adapter.py` for broker-neutral login/read synchronization while
-the Rust agent owns lifecycle, fencing, and EA bootstrap. The managed worker is
-temporarily disabled in the production runner; operator tooling was removed from `tools/`
-(restore from git history to re-enable). Phase 0/1 harnesses below
-remain validation and regression surfaces, not the production entrypoint.
+the Rust agent owns lifecycle, fencing, and EA bootstrap. Set it up with
+`tools/Setup-ManagedMT5.ps1` (see `docs/MT5_BAREMETAL_MANAGED_EA_RUNBOOK.md`). The Phase 0/1
+harnesses below remain validation and regression surfaces, not the production entrypoint.
 
 Phase 0 is not the production worker agent. It proves that a Windows host can find
 the approved terminal/runtime and can read a disposable MT5 demo account

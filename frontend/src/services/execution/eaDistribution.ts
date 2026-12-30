@@ -1,7 +1,7 @@
 const DEFAULT_DOWNLOAD_URL = "/downloads/MarketLensExecutionEA.ex5";
 const DEFAULT_CHECKSUM_URL = "/downloads/MarketLensExecutionEA.sha256.txt";
 const LOCAL_API_ORIGIN = "http://localhost:8080";
-export const EXECUTION_EA_RELEASE_VERSION = "1.24";
+export const EXECUTION_EA_RELEASE_VERSION = "1.27";
 
 function safeHttpUrl(
   value: string,

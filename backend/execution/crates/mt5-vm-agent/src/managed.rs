@@ -2204,14 +2204,15 @@ fn run_bootstrap(bootstrap: ManagedWorkerBootstrap) -> Result<(), ManagedError> 
         region: bootstrap.region,
         capabilities,
     };
+    // The driver's own code reaches the operator's log: it names the check that refused this host.
     let process_config = ProcessDriverConfig::try_from(bootstrap.process)
-        .map_err(|_| ManagedError("MANAGED_WORKER_PROCESS_CONFIG_INVALID"))?;
+        .map_err(|error| ManagedError(error.error_class))?;
     let drivers = process_config
         .into_slot_configs()
         .into_iter()
         .map(ProcessRuntimeDriver::new)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| ManagedError("MANAGED_WORKER_PROCESS_CONFIG_INVALID"))?;
+        .map_err(|error| ManagedError(error.error_class))?;
     let driver = SlotActorRuntimeDriver::new(drivers)?;
     let client = ManagedControlClient::new(gateway_url, credential_api_url, bootstrap_token)?;
     let session = client.hello(&hello_request)?;
@@ -2383,6 +2384,7 @@ mod tests {
                     ea_gateway_origin: None,
                     ea_profile_chart_path: None,
                     ea_profile_chart_sha256: None,
+                    ea_profile_chart_template: None,
                     ea_webrequest_settings_path: None,
                     ea_webrequest_settings_sha256: None,
                     ea_topology_attestation_path: None,

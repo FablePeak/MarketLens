@@ -1,5 +1,5 @@
 #property copyright "MarketLens"
-#property version   "1.26"
+#property version   "1.27"
 #property strict
 #property description "Broker-neutral MT5 execution agent for the Rust execution gateway."
 
@@ -11,7 +11,7 @@ input int    HttpTimeoutMs    = 5000;
 input long   MagicNumber      = 26072026;
 
 const int PROTOCOL_VERSION = 1;
-const string EA_VERSION = "1.26";
+const string EA_VERSION = "1.27";
 const int MAX_BUFFERED_EVENTS = 128;
 const int MAX_JOURNAL_COMMANDS = 4096;
 const int MAX_INSTRUMENTS_PER_HEARTBEAT = 32;
@@ -491,12 +491,24 @@ bool LoadManagedBootstrapToken()
 
    string pipe_path = "\\\\.\\pipe\\" + BootstrapPipe;
    ResetLastError();
-   int handle = FileOpen(pipe_path, FILE_READ|FILE_TXT|FILE_ANSI);
+   // Binary on purpose: in text mode MT5 takes the first bytes of a pipe as a possible byte order mark
+   // and then reads nothing from it, however much is waiting.
+   int handle = FileOpen(pipe_path, FILE_READ|FILE_BIN);
    if(handle == INVALID_HANDLE)
       return false;
 
-   string envelope = FileReadString(handle);
+   // The worker answers once it has verified this terminal. Until then the next timer event tries again.
+   ulong deadline = GetTickCount64() + 1000;
+   while(FileSize(handle) == 0 && GetTickCount64() < deadline && !IsStopped())
+      Sleep(10);
+   int available = (int)MathMin(FileSize(handle), 4096);
+   uchar bytes[];
+   int received = (available > 0 ? (int)FileReadArray(handle, bytes, 0, available) : 0);
    FileClose(handle);
+   if(received <= 0)
+      return false;
+   string envelope = CharArrayToString(bytes, 0, received, CP_UTF8);
+   ArrayInitialize(bytes, 0);
    string token;
    string slot_id;
    string terminal_pid_text;

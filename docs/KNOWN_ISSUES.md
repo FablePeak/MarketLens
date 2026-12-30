@@ -252,10 +252,12 @@ Last updated: 2026-12-30.
   details widget redesign. Signed-out lists live in memory only (lists are backend-owned).
   Long broker names (`XAUUSD247m`) truncate with an ellipsis at the default sidebar width, as
   TradingView does; widen the sidebar to see them.
-- Managed MT5 worker (mt5_vm) is disabled in the production runner; managed broker connect/execution
-  through the worker is unavailable until re-enabled. Common-EA execution is unaffected.
-- `backend/bridge/mt5_vm` Python tests and `tools/`-based gauntlets reference scripts removed from
-  the tree; they are not part of CI and will fail if run until the tooling is restored.
+- Managed MT5 worker (2026-12-30): one account at a time, Demo only, never tried with a real broker login. Its MT5 does not update itself (that asks for
+  administrator rights); when a broker wants a newer build, update the market-data MT5 and run `tools/Setup-ManagedMT5.ps1` again.
+- The worker runs only while its Windows user is signed in on the host (MT5 needs a desktop).
+- Python tests in `backend/bridge/mt5_vm` are not part of CI. `test_production_host_provision`, `test_production_webrequest_probe`, `test_changed_line_coverage`,
+  `test_managed_gauntlet`, `test_managed_mutation_runner`, `test_local_image_automation` and parts of `test_managed_safety_contracts`,
+  `test_live_readonly_matrix` and `test_terminal_python_api_bootstrap` test scripts that were removed from the tree, and fail.
 - Native Binance has domain values but no production transport (`NATIVE_ADAPTER_NOT_ENABLED`).
 - External services (PostgreSQL, Cloudflare, Firebase, brokers, MT5 terminals) cannot be validated
   by repository tests.

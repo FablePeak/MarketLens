@@ -2,6 +2,24 @@
 
 Last updated: 2026-12-30.
 
+## Managed MT5 worker is back, ready to be set up on the production host (2026-12-30)
+
+User: turn the managed MT5 worker on again and finish it. Code is done and pushed; production still runs without it until the user runs one command there.
+
+- **Next, by the user, on the production host**, signed in as the backend's Windows user, backend up: `git pull`, then `.\tools\Setup-ManagedMT5.ps1`. No administrator needed.
+  After "Managed MT5 is on": web, Trade, Add, "Connect through the backend", type login, master password and server of a **Demo** account. Live is refused by design.
+- What was broken (it could never have worked): EA files went to `Terminal\MQL5` instead of `Terminal\<id>\MQL5`; the production wrapper only made dry runs; a second install
+  needed an administrator; EA 1.26 read nothing from the pairing pipe (text mode); an old EA session hid the pairing; files MT5 rewrites were pinned by hash; with a
+  downloaded update MT5 ended itself and asked for administrator rights.
+- New: `tools/` is back, only what is used. `Setup-ManagedMT5.ps1` makes the worker's own MT5 and proves with a probe EA that it reaches the gateway. EA 1.27 is published
+  (compiled with build 6333); the gateway still accepts 1.26 from users' own MT5s, managed slots need 1.27.
+- Looser on purpose: `servers.dat` is not pinned, a changed `terminal64.exe` passes when MetaQuotes signed it.
+- Checked on the dev computer with a real MT5: the setup command fresh and again (about 50 s each), then launcher, worker, MT5 and EA against a stand-in for the gateway and a
+  stand-in for the Python `MetaTrader5` module: connect, stop, connect again, stop, also with an MT5 update pending. All pass.
+- **Not checked**: a real broker login, the real gateway and database with it, `run-backend-production.ps1` with the worker, the Scheduled Task running. The first Demo account is that test.
+- Read `docs/MT5_BAREMETAL_MANAGED_EA_RUNBOOK.md` and `.claude/skills/marketlens-lessons/references/mt5-managed-worker.md` before touching it.
+- Checked: Rust workspace tests (253) and fmt, `test_managed_setup` (9), `test_baremetal_worker_install` (15), EA contract (5), adapter and snapshot tests, frontend types, EA release test.
+
 ## A wrong answer for the date ranges took the page down (2026-12-30)
 
 Seen once in a browser test: `ChartTimeToolbar` read `goTo.hotkey` of an answer without `goTo`. Page only.

@@ -90,6 +90,10 @@ pub struct TerminalSlotConfig {
     pub ea_profile_chart_path: Option<PathBuf>,
     #[serde(default)]
     pub ea_profile_chart_sha256: Option<String>,
+    /// Text of the pinned chart. MT5 saves its own version over the file whenever it closes
+    /// normally, so the worker writes this one back before every start.
+    #[serde(default)]
+    pub ea_profile_chart_template: Option<String>,
     #[serde(default)]
     pub ea_webrequest_settings_path: Option<PathBuf>,
     #[serde(default)]
@@ -351,8 +355,13 @@ impl ProcessDriverConfig {
                 assert_no_reparse_components(path)?;
             }
             assert_no_reparse_below(&terminal_state_root, &servers_path)?;
-            verify_sha256(&slot.terminal_path, &slot.terminal_sha256)?;
-            verify_sha256(&servers_path, &slot.servers_sha256)?;
+            verify_terminal_binary(
+                &slot.terminal_path,
+                &slot.terminal_sha256,
+                &self.powershell_path,
+            )?;
+            // servers.dat is the terminal's own broker list: it creates the file on first start and
+            // rewrites it as it learns servers, so its installation hash cannot gate a restart.
             verify_sha256(&terminal_license_path, &slot.terminal_license_sha256)?;
             let managed_field_presence = [
                 slot.ea_path.is_some(),
@@ -530,7 +539,7 @@ impl ProcessRuntimeDriver {
             })
             .cloned()
             .ok_or_else(|| DriverError::new("TERMINAL_SLOT_CAPACITY_EXHAUSTED"))?;
-        let terminal_path = slot.terminal_path;
+        let terminal_path = slot.terminal_path.clone();
         if find_process_id_by_path(&terminal_path).is_some() {
             return Err(DriverError::new("TERMINAL_SLOT_ALREADY_RUNNING"));
         }
@@ -554,6 +563,11 @@ impl ProcessRuntimeDriver {
         let (terminal_state_root, terminal_state_config) =
             terminal_instance_config_directory(&terminal_path)?;
         write_disabled_mcp_config(&terminal_state_root, &terminal_state_config, mcp_port)?;
+        if slot.slot_id.is_some() {
+            validate_managed_ea_topology(&slot, &terminal_state_root)?;
+            forget_managed_ea_sessions(&terminal_state_root)?;
+            discard_pending_terminal_update(&terminal_state_root)?;
+        }
         Ok(RuntimeLayout {
             runtime_directory,
             terminal_path,
@@ -1162,6 +1176,46 @@ fn verify_sha256(path: &Path, expected: &str) -> Result<(), DriverError> {
     Ok(())
 }
 
+const METAQUOTES_PUBLISHER: &str = "CN=MetaQuotes Ltd., O=MetaQuotes Ltd., S=Lemesos, C=CY";
+
+/// Accepts the pinned terminal, or a later one that MT5's own updater installed: LiveUpdate replaces
+/// terminal64.exe in place, and only a file with a valid MetaQuotes signature may stand in for the pin.
+fn verify_terminal_binary(
+    path: &Path,
+    expected_sha256: &str,
+    powershell_path: &Path,
+) -> Result<(), DriverError> {
+    let pinned = verify_sha256(path, expected_sha256);
+    if pinned == Err(DriverError::new("ARTIFACT_PIN_MISMATCH"))
+        && authenticode_publisher(powershell_path, path).as_deref() == Some(METAQUOTES_PUBLISHER)
+    {
+        return Ok(());
+    }
+    pinned
+}
+
+/// The signer's subject, only when Windows reports the signature as valid.
+fn authenticode_publisher(powershell_path: &Path, path: &Path) -> Option<String> {
+    let mut command = Command::new(powershell_path);
+    command
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$s = Get-AuthenticodeSignature -LiteralPath $env:MARKETLENS_SIGNED_FILE; \
+             if ($s.Status -eq 'Valid') { $s.SignerCertificate.Subject }",
+        ])
+        .env("MARKETLENS_SIGNED_FILE", path)
+        // Inherited from PowerShell 7, it makes Windows PowerShell load a module it cannot use.
+        .env_remove("PSModulePath")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    configure_hidden_process(&mut command);
+    let output = command.output().ok()?;
+    let subject = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (output.status.success() && !subject.is_empty()).then_some(subject)
+}
+
 fn decode_mt5_text(bytes: &[u8]) -> Result<String, DriverError> {
     if bytes.starts_with(&[0xff, 0xfe]) {
         let payload = &bytes[2..];
@@ -1242,6 +1296,8 @@ fn ensure_driver_condition(condition: bool, code: &'static str) -> Result<(), Dr
 const EA_PIPE_ACL_FAILED: &str = "EA_BOOTSTRAP_PIPE_ACL_FAILED";
 const EA_PIPE_CREATE_FAILED: &str = "EA_BOOTSTRAP_PIPE_CREATE_FAILED";
 const EA_BOOTSTRAP_CLIENT_REJECTED: &str = "EA_BOOTSTRAP_CLIENT_REJECTED";
+const EA_PIPE_BUFFER_BYTES: u32 = 4_096;
+const EA_PIPE_CLIENT_LEFT: &str = "EA_BOOTSTRAP_PIPE_CLIENT_LEFT";
 const EA_PIPE_WRITE_FAILED: &str = "EA_BOOTSTRAP_PIPE_WRITE_FAILED";
 const EA_PIPE_FLUSH_FAILED: &str = "EA_BOOTSTRAP_PIPE_FLUSH_FAILED";
 
@@ -1296,6 +1352,11 @@ fn validate_managed_ea_topology(
         .join("Charts")
         .join(profile);
     let expected_chart_path = expected_profile_directory.join("chart01.chr");
+    restore_managed_ea_profile(
+        &expected_profile_directory,
+        chart_sha256,
+        slot.ea_profile_chart_template.as_deref(),
+    )?;
     let expected_settings_path = terminal_state_root.join("Config").join("experts.ini");
     let expected_attestation_path = terminal_state_root
         .join("Config")
@@ -1358,6 +1419,76 @@ fn validate_managed_ea_topology(
     Ok(())
 }
 
+/// Puts the worker's own chart profile back to its pinned content. The directory belongs to the worker
+/// alone; a chart that MT5 saved over ours, or one opened by hand, would otherwise stop every later start.
+fn restore_managed_ea_profile(
+    profile_directory: &Path,
+    chart_sha256: &str,
+    template: Option<&str>,
+) -> Result<(), DriverError> {
+    use sha2::{Digest, Sha256};
+
+    let Some(template) = template else {
+        return Ok(());
+    };
+    let template_sha256 = format!("{:x}", Sha256::digest(template.as_bytes()));
+    if !template_sha256.eq_ignore_ascii_case(chart_sha256) {
+        return Err(DriverError::new("ARTIFACT_PIN_MISMATCH"));
+    }
+    let failed = || DriverError::new("MANAGED_EA_PROFILE_RESTORE_FAILED");
+    fs::create_dir_all(profile_directory).map_err(|_| failed())?;
+    assert_no_reparse_components(profile_directory)?;
+    let chart_path = profile_directory.join("chart01.chr");
+    for entry in fs::read_dir(profile_directory).map_err(|_| failed())? {
+        let path = entry.map_err(|_| failed())?.path();
+        let is_chart = path.extension().is_some_and(|value| {
+            value
+                .to_str()
+                .is_some_and(|value| value.eq_ignore_ascii_case("chr"))
+        });
+        if is_chart && path != chart_path {
+            fs::remove_file(&path).map_err(|_| failed())?;
+        }
+    }
+    if verify_sha256(&chart_path, chart_sha256).is_err() {
+        fs::write(&chart_path, template).map_err(|_| failed())?;
+    }
+    Ok(())
+}
+
+/// The EA keeps its last session on disk and prefers it to the pairing pipe. Every start brings a new
+/// pairing, so an old session that the gateway still accepts would leave the worker waiting for the EA.
+fn forget_managed_ea_sessions(terminal_state_root: &Path) -> Result<(), DriverError> {
+    let failed = || DriverError::new("MANAGED_EA_SESSION_RESET_FAILED");
+    let files = terminal_state_root.join("MQL5").join("Files");
+    if !files.is_dir() {
+        return Ok(());
+    }
+    assert_no_reparse_below(terminal_state_root, &files)?;
+    for entry in fs::read_dir(files).map_err(|_| failed())? {
+        let entry = entry.map_err(|_| failed())?;
+        let is_session = entry.file_name().to_str().is_some_and(|name| {
+            name.starts_with("MarketLensExecutionEA-") && name.ends_with(".session.tsv")
+        });
+        if is_session {
+            fs::remove_file(entry.path()).map_err(|_| failed())?;
+        }
+    }
+    Ok(())
+}
+
+/// MT5 downloads its updates while it runs and installs them at its next start: it ends itself and asks
+/// Windows for administrator rights. Nobody answers that question on a server, so the slot would never
+/// come up. `tools\Setup-ManagedMT5.ps1` brings a slot to a newer MT5 instead.
+fn discard_pending_terminal_update(terminal_state_root: &Path) -> Result<(), DriverError> {
+    let updates = terminal_state_root.join("liveupdate");
+    if !updates.is_dir() {
+        return Ok(());
+    }
+    assert_no_reparse_below(terminal_state_root, &updates)?;
+    fs::remove_dir_all(updates).map_err(|_| DriverError::new("TERMINAL_UPDATE_DISCARD_FAILED"))
+}
+
 fn write_disabled_mcp_config(
     data_root: &Path,
     runtime_config_directory: &Path,
@@ -1381,6 +1512,7 @@ fn write_disabled_mcp_config(
     Ok(path)
 }
 
+/// `%APPDATA%\MetaQuotes\Terminal\<instance id>` of this terminal and its `Config` directory.
 fn terminal_instance_config_directory(
     terminal_path: &Path,
 ) -> Result<(PathBuf, PathBuf), DriverError> {
@@ -1401,11 +1533,12 @@ fn terminal_instance_config_directory(
     fs::create_dir_all(&state_root)
         .map_err(|_| DriverError::new("TERMINAL_STATE_DIRECTORY_CREATE_FAILED"))?;
     assert_no_reparse_components(&state_root)?;
-    let config_directory = state_root.join(instance_id).join("Config");
+    let instance_root = state_root.join(instance_id);
+    let config_directory = instance_root.join("Config");
     fs::create_dir_all(&config_directory)
         .map_err(|_| DriverError::new("TERMINAL_STATE_DIRECTORY_CREATE_FAILED"))?;
     assert_no_reparse_below(&state_root, &config_directory)?;
-    Ok((state_root, config_directory))
+    Ok((instance_root, config_directory))
 }
 
 fn terminal_instance_id(terminal_directory: &Path) -> Result<String, DriverError> {
@@ -1882,12 +2015,10 @@ fn serve_ea_bootstrap_pipe(
         ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, GetLastError,
         INVALID_HANDLE_VALUE,
     };
-    use windows_sys::Win32::Storage::FileSystem::{
-        FlushFileBuffers, PIPE_ACCESS_OUTBOUND, WriteFile,
-    };
+    use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_OUTBOUND;
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_NOWAIT,
-        PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_NOWAIT, PIPE_READMODE_BYTE,
+        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
     };
 
     let full_name = format!(r"\\.\pipe\{pipe_name}");
@@ -1902,7 +2033,9 @@ fn serve_ea_bootstrap_pipe(
             PIPE_ACCESS_OUTBOUND,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1,
-            128,
+            // A non-blocking write stores only what fits when the client is not reading yet, so the
+            // whole envelope has to fit.
+            EA_PIPE_BUFFER_BYTES,
             0,
             timeout.as_millis().clamp(1, u32::MAX as u128) as u32,
             &security_attributes,
@@ -1916,21 +2049,69 @@ fn serve_ea_bootstrap_pipe(
     loop {
         let terminal_pid_signal = expected_terminal_pid_receiver.try_recv();
         accept_terminal_pid_signal(terminal_pid_signal, &mut expected_terminal_pid)?;
-        let connected = unsafe { ConnectNamedPipe(pipe.0.0, null_mut()) } != 0;
-        if connected || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED {
-            break;
-        }
+        // A non-blocking pipe answers "true" when it has just begun to listen again, not on a client.
+        let listening = unsafe { ConnectNamedPipe(pipe.0.0, null_mut()) } != 0;
         let error = unsafe { GetLastError() };
-        let waitable = matches!(error, ERROR_PIPE_LISTENING | ERROR_NO_DATA);
-        let timed_out = Instant::now() >= deadline;
-        ensure_pipe_wait_status(waitable, timed_out)?;
-        thread::sleep(Duration::from_millis(25));
+        if listening || error != ERROR_PIPE_CONNECTED {
+            let waitable = listening || matches!(error, ERROR_PIPE_LISTENING | ERROR_NO_DATA);
+            let timed_out = Instant::now() >= deadline;
+            ensure_pipe_wait_status(waitable, timed_out)?;
+            if !listening && error == ERROR_NO_DATA {
+                // The client is gone already; the next one can connect only after this.
+                unsafe { DisconnectNamedPipe(pipe.0.0) };
+            }
+            thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let pid_receiver = &expected_terminal_pid_receiver;
+        let terminal_pid = expected_pid(expected_terminal_pid, pid_receiver, remaining)?;
+        expected_terminal_pid = Some(terminal_pid);
+        let delivery = deliver_ea_bootstrap(
+            &pipe,
+            expected_terminal_path,
+            &token,
+            slot_id,
+            gateway_origin,
+            terminal_pid,
+        );
+        match delivery {
+            // The EA waits a second for the envelope, leaves and comes back with its next timer event.
+            Err(error) if error.error_class == EA_PIPE_CLIENT_LEFT && Instant::now() < deadline => {
+                unsafe { DisconnectNamedPipe(pipe.0.0) };
+            }
+            result => return result,
+        }
     }
+}
 
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    let pid_receiver = &expected_terminal_pid_receiver;
-    let expected_terminal_pid = expected_pid(expected_terminal_pid, pid_receiver, remaining)?;
+/// Gives the pairing envelope to the connected client, which must be the slot's own terminal.
+#[cfg(windows)]
+fn deliver_ea_bootstrap(
+    pipe: &OwnedPipe,
+    expected_terminal_path: &Path,
+    token: &SecretText,
+    slot_id: &str,
+    gateway_origin: &str,
+    expected_terminal_pid: u32,
+) -> Result<u32, DriverError> {
+    use std::ptr::null_mut;
 
+    use windows_sys::Win32::Foundation::{
+        ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED, GetLastError,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{FlushFileBuffers, WriteFile};
+    use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
+
+    let ensure_delivered = |delivered: bool, failure: &'static str| {
+        let client_left = matches!(
+            unsafe { GetLastError() },
+            ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED
+        );
+        ensure_driver_condition(delivered || !client_left, EA_PIPE_CLIENT_LEFT)?;
+        ensure_driver_condition(delivered, failure)
+    };
     let mut client_pid = 0_u32;
     let client_pid_available =
         unsafe { GetNamedPipeClientProcessId(pipe.0.0, &mut client_pid) } != 0;
@@ -1955,9 +2136,10 @@ fn serve_ea_bootstrap_pipe(
         )
     } != 0;
     let complete_write = wrote && written as usize == payload.len();
-    ensure_driver_condition(complete_write, EA_PIPE_WRITE_FAILED)?;
+    ensure_delivered(complete_write, EA_PIPE_WRITE_FAILED)?;
+    // Returns only when the client has read everything.
     let flushed = unsafe { FlushFileBuffers(pipe.0.0) } != 0;
-    ensure_driver_condition(flushed, EA_PIPE_FLUSH_FAILED)?;
+    ensure_delivered(flushed, EA_PIPE_FLUSH_FAILED)?;
     Ok(client_pid)
 }
 
@@ -2918,6 +3100,7 @@ pub(crate) mod tests {
                 ea_gateway_origin: None,
                 ea_profile_chart_path: None,
                 ea_profile_chart_sha256: None,
+                ea_profile_chart_template: None,
                 ea_webrequest_settings_path: None,
                 ea_webrequest_settings_sha256: None,
                 ea_topology_attestation_path: None,
@@ -3058,6 +3241,7 @@ pub(crate) mod tests {
                 ea_gateway_origin: None,
                 ea_profile_chart_path: None,
                 ea_profile_chart_sha256: None,
+                ea_profile_chart_template: None,
                 ea_webrequest_settings_path: None,
                 ea_webrequest_settings_sha256: None,
                 ea_topology_attestation_path: None,
@@ -3168,12 +3352,144 @@ BootstrapPipe=marketlens-slot-01
         slot.ea_gateway_origin = Some("http://127.0.0.1:8790".into());
         slot.ea_profile_chart_path = Some(chart_path);
         slot.ea_profile_chart_sha256 = Some(fixture_sha256(chart_bytes));
+        slot.ea_profile_chart_template =
+            Some(String::from_utf8(chart_bytes.to_vec()).expect("chart fixture is UTF-8"));
         slot.ea_webrequest_settings_path = Some(settings_path);
         slot.ea_webrequest_settings_sha256 = Some(settings_sha256);
         slot.ea_topology_attestation_path = Some(attestation_path);
         slot.ea_topology_attestation_sha256 = Some(fixture_sha256(&attestation_bytes));
         validate_managed_ea_topology(slot, &state_root)
             .expect("the complete managed fixture topology is valid");
+    }
+
+    #[test]
+    fn managed_ea_files_live_under_the_terminal_instance_directory() {
+        let (mut config, guard, root) = valid_process_config_fixture();
+        configure_complete_managed_ea_slot(&mut config);
+        let slot = &config.terminal_slots[0];
+        let install = slot.terminal_path.parent().expect("terminal install");
+        // Spelled out on purpose: MT5 keeps MQL5\ and Config\ below its own instance id. A fixture
+        // built from the driver's helper once hid a missing id, and every real install was refused.
+        let instance = root
+            .join("appdata")
+            .join("MetaQuotes")
+            .join("Terminal")
+            .join(terminal_instance_id(install).expect("derive terminal instance id"));
+        assert_eq!(
+            slot.ea_path.as_deref(),
+            Some(
+                instance
+                    .join("MQL5")
+                    .join("Experts")
+                    .join("MarketLensExecutionEA.ex5")
+                    .as_path()
+            )
+        );
+        assert_eq!(
+            slot.ea_topology_attestation_path.as_deref(),
+            Some(
+                instance
+                    .join("Config")
+                    .join("marketlens-webrequest-attestation.json")
+                    .as_path()
+            )
+        );
+        config.validate().expect("the real MT5 layout is accepted");
+        drop(guard);
+        fs::remove_dir_all(root).expect("remove instance directory fixture");
+    }
+
+    #[test]
+    fn a_restart_survives_the_files_mt5_rewrites_by_itself() {
+        let (mut config, guard, root) = valid_process_config_fixture();
+        configure_complete_managed_ea_slot(&mut config);
+        let slot = config.terminal_slots[0].clone();
+        let chart_path = slot.ea_profile_chart_path.expect("managed chart path");
+        let pinned_chart = fs::read(&chart_path).expect("read pinned chart");
+        let (_, state_config) = terminal_instance_config_directory(&slot.terminal_path)
+            .expect("resolve terminal state");
+
+        // What a normal close leaves behind: a new broker list, our chart saved in MT5's own form
+        // and any chart the operator opened by hand.
+        fs::write(
+            state_config.join("servers.dat"),
+            b"broker list after a login",
+        )
+        .expect("rewrite broker list");
+        fs::write(&chart_path, b"<chart>\r\nsaved by MT5\r\n</chart>").expect("rewrite chart");
+        let extra_chart = chart_path.with_file_name("chart02.chr");
+        fs::write(&extra_chart, b"<chart>\r\n</chart>").expect("write extra chart");
+
+        config.validate().expect("the next start is accepted");
+        assert_eq!(
+            fs::read(&chart_path).expect("read restored chart"),
+            pinned_chart
+        );
+        assert!(!extra_chart.exists());
+
+        // The template itself stays pinned.
+        config.terminal_slots[0].ea_profile_chart_template = Some("<chart></chart>".into());
+        assert_eq!(
+            config.validate().unwrap_err(),
+            DriverError::new("ARTIFACT_PIN_MISMATCH")
+        );
+        drop(guard);
+        fs::remove_dir_all(root).expect("remove restart fixture");
+    }
+
+    #[test]
+    fn a_new_start_forgets_the_last_ea_session_and_keeps_the_command_journal() {
+        let root = env::temp_dir().join(format!("marketlens-session-{}", uuid::Uuid::new_v4()));
+        let files = root.join("MQL5").join("Files");
+        forget_managed_ea_sessions(&root).expect("a slot that never ran has no sessions");
+        fs::create_dir_all(&files).expect("create EA files");
+        let session = files.join("MarketLensExecutionEA-1000001.session.tsv");
+        let journal = files.join("MarketLensExecutionEA-1000001.journal.tsv");
+        fs::write(&session, b"old session").expect("write session");
+        fs::write(&journal, b"commands").expect("write journal");
+        forget_managed_ea_sessions(&root).expect("forget sessions");
+        assert!(!session.exists());
+        // The journal is what stops the EA from executing a command twice.
+        assert!(journal.exists());
+        fs::remove_dir_all(root).expect("remove EA files");
+    }
+
+    #[test]
+    fn a_new_start_discards_the_update_mt5_would_ask_an_administrator_for() {
+        let root = env::temp_dir().join(format!("marketlens-update-{}", uuid::Uuid::new_v4()));
+        let config = root.join("config");
+        let updates = root.join("liveupdate");
+        fs::create_dir_all(&config).expect("create terminal state");
+        discard_pending_terminal_update(&root).expect("nothing is pending");
+        fs::create_dir_all(&updates).expect("create updates");
+        fs::write(updates.join("mt5clw64.6410"), b"package").expect("write package");
+        fs::write(updates.join("terminal64.exe"), b"updater").expect("write updater");
+        discard_pending_terminal_update(&root).expect("discard update");
+        assert!(!updates.exists());
+        assert!(config.exists());
+        fs::remove_dir_all(root).expect("remove terminal state");
+    }
+
+    #[test]
+    fn a_changed_terminal_needs_a_metaquotes_signature() {
+        let (config, guard, root) = valid_process_config_fixture();
+        let slot = &config.terminal_slots[0];
+        fs::write(&slot.terminal_path, b"not signed by MetaQuotes").expect("replace terminal");
+        assert_eq!(
+            config.validate().unwrap_err(),
+            DriverError::new("ARTIFACT_PIN_MISMATCH")
+        );
+        #[cfg(windows)]
+        {
+            // The real check, on a file that Windows itself knows is not MetaQuotes'.
+            let powershell_path = executable_on_path("powershell.exe");
+            assert_eq!(
+                verify_terminal_binary(&powershell_path, &slot.terminal_sha256, &powershell_path),
+                Err(DriverError::new("ARTIFACT_PIN_MISMATCH"))
+            );
+        }
+        drop(guard);
+        fs::remove_dir_all(root).expect("remove changed terminal fixture");
     }
 
     #[cfg(windows)]
@@ -3725,6 +4041,63 @@ for line in sys.stdin:
         );
     }
 
+    /// The EA comes too early while MT5 still logs in, or leaves without reading, and comes back.
+    #[cfg(windows)]
+    fn pairing_after_a_client_that_left(before_authorization: bool) -> Value {
+        use std::io::Read as _;
+
+        let pipe_name = format!("marketlens-visit-{}", uuid::Uuid::new_v4().simple());
+        let path = format!(r"\\.\pipe\{pipe_name}");
+        let (pid_sender, pid_receiver) = mpsc::sync_channel(1);
+        let server = thread::spawn(move || {
+            serve_ea_bootstrap_pipe(
+                &pipe_name,
+                &env::current_exe().expect("current executable path"),
+                SecretText::new("a".repeat(64)).expect("bootstrap token"),
+                "slot-01",
+                "http://127.0.0.1:8790",
+                Duration::from_secs(5),
+                pid_receiver,
+            )
+        });
+        let open = || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match fs::File::open(&path) {
+                    Ok(pipe) => return pipe,
+                    Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(2)),
+                    Err(error) => panic!("bootstrap pipe did not open: {error}"),
+                }
+            }
+        };
+        if before_authorization {
+            drop(open());
+            thread::sleep(Duration::from_millis(100));
+        }
+        pid_sender
+            .send(std::process::id())
+            .expect("authorize this process");
+        drop(open());
+        let mut payload = String::new();
+        // The server closes the pipe after the envelope, which ends the read with an error or a zero.
+        let _ = open().read_to_string(&mut payload);
+        assert_eq!(
+            server.join().expect("pipe server joins"),
+            Ok(std::process::id())
+        );
+        serde_json::from_str(payload.trim_end()).expect("the second opening gets the envelope")
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ea_bootstrap_waits_for_the_next_visit_of_an_ea_that_left() {
+        for before_authorization in [false, true] {
+            let envelope = pairing_after_a_client_that_left(before_authorization);
+            assert_eq!(envelope["pairingToken"], "a".repeat(64));
+            assert_eq!(envelope["terminalPid"], std::process::id());
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn ea_bootstrap_pipe_is_one_shot_and_bound_to_the_connecting_process() {
@@ -3908,6 +4281,7 @@ BootstrapPipe=marketlens-slot-01
             ea_gateway_origin: Some("http://127.0.0.1:8790".into()),
             ea_profile_chart_path: Some(chart_path.clone()),
             ea_profile_chart_sha256: Some(chart_sha256.clone()),
+            ea_profile_chart_template: None,
             ea_webrequest_settings_path: Some(settings_path.clone()),
             ea_webrequest_settings_sha256: Some(settings_sha256.clone()),
             ea_topology_attestation_path: Some(attestation_path.clone()),

@@ -45,7 +45,8 @@ available:
    snapshots run at most ten seconds apart, so positions and pending orders
    should appear within about ten seconds after a healthy reconnect.
 
-Version 1.26 is required by the current gateway. It retains in-place
+Version 1.26 is required by the current gateway; managed slots need 1.27, because 1.26 cannot
+read its pairing token from the worker's named pipe. It retains in-place
 pending-order entry/SL/TP modification, independent upload retry lanes,
 enriched trade-transaction telemetry, atomic complete portfolio evidence, and
 the optional broker margin cap. It also supports the one-time, exact-PID named

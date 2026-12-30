@@ -12,8 +12,8 @@ class ManagedEaBootstrapContractTests(unittest.TestCase):
     def test_release_version_distinguishes_named_pipe_capable_ea(self) -> None:
         source = SOURCE.read_text(encoding="utf-8")
 
-        self.assertIn('#property version   "1.26"', source)
-        self.assertIn('const string EA_VERSION = "1.26";', source)
+        self.assertIn('#property version   "1.27"', source)
+        self.assertIn('const string EA_VERSION = "1.27";', source)
 
     def test_ea_reads_a_one_time_pairing_token_from_a_named_pipe(self) -> None:
         source = SOURCE.read_text(encoding="utf-8")
@@ -21,7 +21,9 @@ class ManagedEaBootstrapContractTests(unittest.TestCase):
         self.assertIn('input string BootstrapPipe', source)
         self.assertIn('LoadManagedBootstrapToken', source)
         self.assertIn('string pipe_path = "\\\\\\\\.\\\\pipe\\\\" + BootstrapPipe;', source)
-        self.assertIn('FILE_READ|FILE_TXT|FILE_ANSI', source)
+        # Measured in MT5 build 6333: a pipe opened in text mode returns an empty string.
+        self.assertIn('FileOpen(pipe_path, FILE_READ|FILE_BIN)', source)
+        self.assertIn('FileReadArray(handle, bytes, 0, available)', source)
         self.assertIn('g_pairing_token', source)
         self.assertNotIn('PairingToken + "\\t"', source)
 

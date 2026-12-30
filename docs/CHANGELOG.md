@@ -4,6 +4,16 @@ All notable changes to the MarketLens. Dates are UTC.
 
 ## [Unreleased]
 
+### Feature - Managed MT5 accounts: the worker is back, with one setup command (2026-12-30)
+
+- `tools\Setup-ManagedMT5.ps1` prepares a host: its own MT5 for the worker, access to the gateway proven by a real request, settings, install. `run-backend-production.ps1` keeps it current.
+- The EA of a managed account is found by MT5, gets its pairing token and pairs again after every start. EA 1.27 reads the token in binary mode; 1.26 read nothing.
+- Repeated installs work without an administrator; before, the production wrapper never installed anything.
+- The worker's MT5 no longer stops at a Windows administrator prompt when it has downloaded an update.
+- The EA download page names the version it really offers (1.27; it said 1.24).
+- Files Modified: `tools/`, `run-backend-production.ps1`, `backend/execution/crates/mt5-vm-agent/src/{process,managed}.rs`, `backend/bridge/mt5_ea/`, `backend/bridge/mt5_vm/test_*.py`,
+  `frontend/public/downloads/`, `services/execution/eaDistribution.ts`, docs.
+
 ### Fix - A wrong answer for the date ranges no longer takes the page down (2026-12-30)
 
 - The time navigation catalog is checked when it arrives. An answer without `goTo` counts as a failed request: the chart works, without range buttons until a reload.

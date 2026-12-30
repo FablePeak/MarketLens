@@ -19,6 +19,18 @@ function Get-Sha256([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToUpperInvariant()
 }
 
+# Git may check the source out with either line ending; the same source must keep the same hash.
+function Get-SourceSha256 {
+    $text = [System.IO.File]::ReadAllText($sourcePath).Replace("`r`n", "`n")
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($text))
+    } finally {
+        $sha256.Dispose()
+    }
+    return [System.BitConverter]::ToString($hash).Replace("-", "")
+}
+
 function Get-EaSourceVersion {
     $source = Get-Content -LiteralPath $sourcePath -Raw
     $propertyMatch = [regex]::Match(
@@ -53,7 +65,7 @@ function Assert-Release {
     }
 
     $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-    $sourceHash = Get-Sha256 $sourcePath
+    $sourceHash = Get-SourceSha256
     $binaryHash = Get-Sha256 $releasePath
     $sourceVersion = Get-EaSourceVersion
     if ($manifest.schemaVersion -ne 2) {
@@ -165,7 +177,7 @@ if (-not (Test-Path -LiteralPath $compiledPath -PathType Leaf)) {
 New-Item -ItemType Directory -Path $releaseDirectory -Force | Out-Null
 Copy-Item -LiteralPath $compiledPath -Destination $releasePath -Force
 
-$sourceHash = Get-Sha256 $sourcePath
+$sourceHash = Get-SourceSha256
 $binaryHash = Get-Sha256 $releasePath
 $eaVersion = Get-EaSourceVersion
 $compilerVersion = (Get-Item -LiteralPath $metaEditor).VersionInfo.FileVersion

@@ -238,7 +238,7 @@ class BareMetalWorkerInstallTests(unittest.TestCase):
             "ea_sha256=('d'*64);ea_bootstrap_pipe='marketlens-slot-01';"
             "ea_profile='MarketLens-slot-01';ea_gateway_origin='http://127.0.0.1';"
             "terminal_state_root='C:\\State';"
-            "ea_chart_template_path='C:\\Release\\chart01.chr';"
+            "ea_chart_template_path=$env:MT5_TEST_CHART_TEMPLATE;"
             "ea_chart_template_sha256=('3'*64);"
             "ea_webrequest_settings_source_path='C:\\Release\\experts.ini';"
             "ea_webrequest_settings_sha256=('4'*64);"
@@ -264,16 +264,24 @@ class BareMetalWorkerInstallTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as raw_root:
             test_root = Path(raw_root)
+            chart_template = test_root / "chart01.chr"
+            chart_template.write_bytes(b"<chart>\r\n</chart>\r\n")
             completed = self.run_powershell(
                 command,
                 extra_env={
                     "MT5_TEST_WORKER_ROOT": str(test_root / "worker"),
                     "MT5_TEST_DATA_ROOT": str(test_root / "runtime"),
+                    "MT5_TEST_CHART_TEMPLATE": str(chart_template),
                 },
             )
 
         self.assertEqual(0, completed.returncode, completed.stderr)
         observed = json.loads(completed.stdout)
+        # The worker writes this chart back before every start, because MT5 rewrites it.
+        self.assertEqual(
+            "<chart>\r\n</chart>\r\n",
+            observed["config"]["process"]["terminal_slots"][0]["ea_profile_chart_template"],
+        )
         self.assertEqual("DRY_RUN", observed["dry"]["status"])
         self.assertEqual("PASS", observed["live"]["status"])
         self.assertEqual(
@@ -579,27 +587,36 @@ class BareMetalWorkerInstallTests(unittest.TestCase):
 
     def test_root_protection_replaces_acl_and_verifies_the_applied_descriptor(self) -> None:
         with tempfile.TemporaryDirectory() as raw_root:
+            # Not the temporary folder itself: Python 3.13 and newer already create that one protected.
+            root = Path(raw_root, "worker")
+            root.mkdir()
+            child = root / "worker.json"
+            child.write_text("{}", encoding="ascii")
             command = (
                 "$ErrorActionPreference='Stop';Set-StrictMode -Version Latest;"
                 ". $env:MT5_BAREMETAL_INSTALLER;"
-                "$script:applied=$null;$script:setCount=0;"
-                "function Set-Acl {param($LiteralPath,$AclObject);"
-                "$script:applied=$AclObject;$script:setCount++};"
-                "function Get-Acl {param($LiteralPath);$script:applied};"
-                "function icacls.exe {$global:LASTEXITCODE=0};"
-                "Protect-MT5BareMetalRootBoundary -Path $env:MT5_TEST_ROOT "
-                "-WorkerSid 'S-1-5-21-1-2-3-1001';"
-                "[pscustomobject]@{setCount=$script:setCount;"
-                "protected=$script:applied.AreAccessRulesProtected}|ConvertTo-Json -Compress"
+                "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;"
+                "$before=(Get-Acl -LiteralPath $env:MT5_TEST_ROOT).AreAccessRulesProtected;"
+                "Protect-MT5BareMetalRootBoundary -Path $env:MT5_TEST_ROOT -WorkerSid $sid;"
+                "$acls=@($env:MT5_TEST_ROOT,$env:MT5_TEST_CHILD)|ForEach-Object{Get-Acl -LiteralPath $_};"
+                "$allowed=@($sid,'S-1-5-18','S-1-5-32-544');"
+                "$others=@($acls|ForEach-Object{$_.GetAccessRules($true,$true,"
+                "[Security.Principal.SecurityIdentifier])}|"
+                "Where-Object{$allowed -notcontains $_.IdentityReference.Value});"
+                "[pscustomobject]@{before=$before;"
+                "protected=@($acls|ForEach-Object{$_.AreAccessRulesProtected});"
+                "others=$others.Count}|ConvertTo-Json -Compress"
             )
             completed = self.run_powershell(
-                command, extra_env={"MT5_TEST_ROOT": raw_root}
+                command,
+                extra_env={"MT5_TEST_ROOT": str(root), "MT5_TEST_CHILD": str(child)},
             )
 
         self.assertEqual(0, completed.returncode, completed.stderr)
         observed = json.loads(completed.stdout)
-        self.assertGreaterEqual(observed["setCount"], 1)
-        self.assertTrue(observed["protected"])
+        self.assertFalse(observed["before"])
+        self.assertEqual([True, True], observed["protected"])
+        self.assertEqual(0, observed["others"])
 
     def test_scheduled_task_contract_rejects_action_identity_or_trigger_drift(self) -> None:
         command = (

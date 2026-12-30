@@ -15,10 +15,10 @@ The canonical runner owns pull, MT5 market-data runtime provisioning, staged API
 migration, safe restart, and local/public health gates. Port `8787` is browser/account-local and is
 not part of the multi-user backend runner.
 
-The managed MT5 worker (`backend/bridge/mt5_vm`) is temporarily disabled. The runner skips its
-install, receipt and readiness gates unless `EXECUTION_MT5_MANAGED_WORKER_ENABLED=true` is set in
-`backend/.env`. Re-enabling it also requires restoring the `tools/` worker install and readiness
-helpers from git history.
+The managed MT5 worker (`backend/bridge/mt5_vm`, `mt5-vm-agent`) is prepared once per host with
+`tools\Setup-ManagedMT5.ps1`, which also sets `EXECUTION_MT5_MANAGED_WORKER_ENABLED=true` in
+`backend/.env`. From then on the runner installs, checks and starts it. Without that setup the backend
+starts without the worker. See `docs/MT5_BAREMETAL_MANAGED_EA_RUNBOOK.md`.
 
 Use `-SkipPull`, `-SkipBuild`, `-SkipMigrations`, or `-SkipPublicHealthCheck` only when the user
 explicitly requests recovery behavior.
