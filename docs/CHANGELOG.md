@@ -4,6 +4,11 @@ All notable changes to the MarketLens. Dates are UTC.
 
 ## [Unreleased]
 
+### Fix - A wrong answer for the date ranges no longer takes the page down (2026-12-30)
+
+- The time navigation catalog is checked when it arrives. An answer without `goTo` counts as a failed request: the chart works, without range buttons until a reload.
+- Files Modified: `services/api/resources/timeNavigationApi.ts`, `tests/ui/timeNavigationCatalog.test.ts`, `tests/browser/timeNavigationCatalog.spec.ts`.
+
 ### Fix - Simulator positions follow the price of their own symbol (2026-12-30)
 
 - A switch of the chart to another symbol no longer fills, stops out or closes paper positions, nor changes their P/L to the other symbol's price.

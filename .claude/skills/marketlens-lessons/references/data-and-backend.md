@@ -1,5 +1,11 @@
 # Market data, WebSocket, MT5 and backend
 
+### Check the shape of an answer in its API resource before a component keeps it in state
+- Symptom: "Cannot read properties of undefined (reading 'hotkey')" and an empty page; the answer was JSON with status 200 but not the catalog.
+- Cause: `getJson<T>` is only a type assertion. ky rejects an empty body and an error status, `{}` it does not. `catalog?.goTo.hotkey` guards the catalog, not `goTo`.
+- Do: `getJson<unknown>` and a decoder that throws (`decodeTimeNavigationCatalog`), so the caller's `catch` handles it like a failed request. No `?.` at each use.
+- Where: `services/api/resources/timeNavigationApi.ts`, `tests/browser/timeNavigationCatalog.spec.ts`. Added: 2026-12-30.
+
 ### Judge a position by the price of its own symbol, not by the chart's last candle
 - Symptom: a pick of BTCUSDT closed a EURUSD paper position at its target; in the Trade workspace P/L stood still.
 - Cause: `setTradeMarketAtom` ran every position against the candle of `chartStore.candlesAtom`, which belongs to the symbol on screen and is only written while

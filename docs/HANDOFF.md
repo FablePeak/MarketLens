@@ -2,6 +2,16 @@
 
 Last updated: 2026-12-30.
 
+## A wrong answer for the date ranges took the page down (2026-12-30)
+
+Seen once in a browser test: `ChartTimeToolbar` read `goTo.hotkey` of an answer without `goTo`. Page only.
+
+- `getJson<T>` checks nothing, so any JSON with status 200 became the catalog. An empty body or an error status never did: those reject and were handled.
+- `decodeTimeNavigationCatalog` now throws on anything else, and the toolbar's `catch` treats it as a failed request. Who sent that one answer is not known: its trace is
+  gone; production's answer is complete and passes unchanged.
+- Tests: `tests/ui/timeNavigationCatalog.test.ts`, `tests/browser/timeNavigationCatalog.spec.ts` (the `{}` case crashes the old page).
+- Checked: 1,662 unit tests, types, lint, build. The date range browser specs were not run: no API on port 8080 at the time.
+
 ## Simulator positions follow their own symbol (2026-12-30)
 
 User: a BTCUSDT candle closes a EURUSD paper position; fix. Older than the re-render work below, found there. Page only.

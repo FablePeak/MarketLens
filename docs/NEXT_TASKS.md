@@ -4,8 +4,6 @@ Last updated: 2026-12-30.
 
 ## Immediate (P0)
 
-- Time navigation catalog (2026-12-30): once, while the dev server was compiling, `chart/time-navigation/shortcuts` gave an answer without `goTo` and
-  `ChartTimeToolbar` threw. Not seen again; check the shape in `getTimeNavigationCatalog`. - Low
 - FXCM is down (2026-12-29 14:28 VN): its login server refuses connections. Look at `/api/v1/fxcm/history?symbol=EURUSD&timeframe=1m&limit=5&refresh=true`; if FXCM
   works again elsewhere (Trading Station) and the sidecar still cannot log in, test `www.fxcorporate.com` from the production computer. - Low
 - Redeploy the backend once: the FXCM login error then no longer carries the account's login (2026-12-30). - Low
