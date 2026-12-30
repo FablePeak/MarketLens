@@ -29,7 +29,8 @@ except ImportError:  # Direct script execution on the managed Windows host.
 
 PROTOCOL_VERSION = 1
 KEY_BYTES = 32
-MAX_FRAME_BYTES = 64 * 1024
+MAX_FRAME_BYTES = 224 * 1024  # The worker's MAX_FRAME_BYTES.
+FRAME_ENVELOPE_BYTES = 2 * 1024
 MAX_FRAME_TTL_MS = 60_000
 MAX_FUTURE_SKEW_MS = 30_000
 ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -623,6 +624,30 @@ def heartbeat_snapshot(mt5: Any, cfg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _fits_one_frame(payload: Any) -> bool:
+    body = json.dumps(_json_safe(payload), separators=(",", ":"), allow_nan=False)
+    # The frame holds the payload as a string.
+    return len(json.dumps(body)) + FRAME_ENVELOPE_BYTES <= MAX_FRAME_BYTES
+
+
+def _cut_to_one_frame(families: dict[str, Any]) -> dict[str, Any]:
+    """A family that loses rows here says so: the backend then keeps the rows it already has."""
+    rows_of = {
+        name: next(key for key, value in family.items() if isinstance(value, list))
+        for name, family in families.items()
+        if name != "account"
+    }
+    while not _fits_one_frame(families):
+        name = max(rows_of, key=lambda candidate: len(families[candidate][rows_of[candidate]]))
+        family, key = families[name], rows_of[name]
+        family[key] = family[key][: len(family[key]) // 2]
+        family["result"] = phase4_snapshots.PARTIAL
+        family["error_code"] = phase4_snapshots.ROW_LIMIT_EXCEEDED
+        if "covered_through_ms" in family:
+            family["covered_through_ms"] = None
+    return families
+
+
 def _collect_snapshot_sync(mt5: Any, payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict) or set(payload) != {"symbols"}:
         raise AdapterInputError("invalid snapshot sync payload")
@@ -645,10 +670,14 @@ def _collect_snapshot_sync(mt5: Any, payload: Any) -> dict[str, Any]:
     available = tuple(mt5.symbols_get() or ())
     if available:
         symbols = [_broker_symbol(mt5, available, symbol) for symbol in symbols]
-    return phase4_snapshots.collect_snapshots(mt5, symbols=symbols)
+    return _cut_to_one_frame(phase4_snapshots.collect_snapshots(mt5, symbols=symbols))
 
 
 def _collect_history_sync(mt5: Any, payload: Any) -> dict[str, Any]:
+    """Answer from the start of the window up to what one frame holds.
+
+    ``covered_through_ms`` tells the worker from where to ask for the rest.
+    """
     if not isinstance(payload, dict) or set(payload) != {"from_ms", "to_ms"}:
         raise AdapterInputError("invalid history sync payload")
     from_ms = payload["from_ms"]
@@ -660,7 +689,14 @@ def _collect_history_sync(mt5: Any, payload: Any) -> dict[str, Any]:
         or not isinstance(to_ms, int)
     ):
         raise AdapterInputError("invalid history sync window")
-    return phase4_snapshots.collect_history_page(mt5, from_ms=from_ms, to_ms=to_ms)
+    while True:
+        page = phase4_snapshots.collect_history_page(mt5, from_ms=from_ms, to_ms=to_ms)
+        cut = any(family["error_code"] == phase4_snapshots.ROW_LIMIT_EXCEEDED for family in page.values())
+        # MT5 counts in whole seconds.
+        middle = (from_ms + to_ms) // 2_000 * 1_000
+        if (not cut and _fits_one_frame(page)) or middle <= from_ms:
+            return _cut_to_one_frame(page)
+        to_ms = middle
 
 
 def _json_safe(value: Any) -> Any:

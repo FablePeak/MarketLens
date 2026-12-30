@@ -4,6 +4,15 @@ All notable changes to the MarketLens. Dates are UTC.
 
 ## [Unreleased]
 
+### Fix - A managed MT5 account comes back after its session broke (2026-12-30)
+
+- A login in a new lease stops the MT5 of the old one instead of failing with `MANAGED_WORKER_LEASE_CONFLICT`; a slot whose cleanup failed is cleaned for the next login; an MT5 that
+  no longer answers is stopped and named in `worker.log`.
+- A trade history that does not fit one answer is sent in pages. Before, about 50 closed trades in 7 days ended the adapter.
+- The second login of an account synchronizes: the numbers of its writes go on where the last login stopped.
+- Disconnect and Remove are not held back by the limit on logins; a failed account action says why.
+- Files Modified: `mt5-vm-agent/src/{managed,process,protocol}.rs`, `phase1_adapter.py`, `phase4_snapshots.py`, `mt5_connector_handler.go`, `ExecutionAccountManagementDialog.tsx` and their tests.
+
 ### Fix - Managed MT5 accounts log in, disconnect and say why they fail (2026-12-30)
 
 - Login: the worker waits until its MT5 can be called (a call before that started a second MT5 without the EA), copies the best `servers.dat` of the host's MT5s before each login and opens

@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from . import phase1_adapter
+from .test_phase4_snapshots import deal, history_order, position
 
 
 class MT5Stub:
@@ -483,6 +484,77 @@ class Phase1AdapterTests(unittest.TestCase):
             self.bootstrap["ipc_key_hex"],
         ):
             self.assertNotIn(secret, output)
+
+    def _run_commands(self, stub: MT5Stub, commands: list[tuple[str, dict]]) -> tuple[int, list[dict]]:
+        cfg = phase1_adapter.validate_bootstrap(self.bootstrap)
+        lines = [json.dumps(self.bootstrap)]
+        for sequence, (kind, payload) in enumerate(commands, start=1):
+            lines.append(
+                json.dumps(phase1_adapter.sign_frame(cfg, sequence=sequence, kind=kind, payload=payload))
+            )
+        stdout = io.StringIO()
+        with (
+            mock.patch.object(sys, "stdin", io.StringIO("\n".join([*lines, ""]))),
+            mock.patch.object(sys, "stdout", stdout),
+            mock.patch.dict(sys.modules, {"MetaTrader5": stub}),
+        ):
+            exit_code = phase1_adapter.main()
+        lines = stdout.getvalue().splitlines()
+        self.assertLessEqual(max(map(len, lines)), phase1_adapter.MAX_FRAME_BYTES)
+        return exit_code, [json.loads(line) for line in lines]
+
+    def test_a_long_history_is_answered_in_parts_that_fit_one_frame(self) -> None:
+        start = 1_700_000_000
+        stub = MT5Stub()
+        orders = [history_order(ticket=index, time_setup=start + index) for index in range(1, 3_001)]
+        deals = [deal(ticket=index, time=start + index) for index in range(1, 3_001)]
+        stub.history_orders_get = lambda begin, end: tuple(
+            row for row in orders if begin.timestamp() <= row.time_setup <= end.timestamp()
+        )
+        stub.history_deals_get = lambda begin, end: tuple(
+            row for row in deals if begin.timestamp() <= row.time <= end.timestamp()
+        )
+        from_ms, to_ms = start * 1_000, (start + 3_600) * 1_000
+        seen: set[str] = set()
+        while from_ms < to_ms:
+            exit_code, frames = self._run_commands(
+                stub,
+                [("history_sync", {"from_ms": from_ms, "to_ms": to_ms}), ("agent_heartbeat", {}), ("stop_account", {})],
+            )
+            self.assertEqual(0, exit_code)
+            self.assertEqual("agent_heartbeat", frames[2]["kind"])
+            page = json.loads(frames[1]["payload_json"])
+            self.assertEqual("complete", page["orders_history"]["result"])
+            self.assertEqual("complete", page["deals"]["result"])
+            covered = page["deals"]["covered_through_ms"]
+            self.assertEqual(covered, page["orders_history"]["covered_through_ms"])
+            self.assertGreater(covered, from_ms)
+            seen.update(row["broker_ticket"] for row in page["deals"]["deals"])
+            from_ms = covered
+        self.assertEqual(3_000, len(seen))
+
+    def test_rows_that_never_fit_one_frame_are_cut_and_reported_as_partial(self) -> None:
+        stub = MT5Stub()
+        stub.history_orders_get = lambda _begin, _end: tuple(history_order(ticket=index) for index in range(1, 3_001))
+        stub.history_deals_get = lambda _begin, _end: tuple(deal(ticket=index) for index in range(1, 3_001))
+        stub.positions_get = lambda: tuple(position(ticket=index) for index in range(1, 3_001))
+        exit_code, frames = self._run_commands(
+            stub,
+            [
+                ("history_sync", {"from_ms": 1_700_000_000_000, "to_ms": 1_700_000_001_000}),
+                ("snapshot_sync", {"symbols": ["EURUSD"]}),
+                ("stop_account", {}),
+            ],
+        )
+        self.assertEqual(0, exit_code)
+        history, snapshot = (json.loads(frame["payload_json"]) for frame in frames[1:3])
+        for family, rows in ((history["deals"], "deals"), (snapshot["positions"], "positions")):
+            self.assertEqual("partial", family["result"])
+            self.assertEqual("MT5_SNAPSHOT_ROW_LIMIT_EXCEEDED", family["error_code"])
+            self.assertGreater(len(family[rows]), 100)
+        self.assertIsNone(history["deals"]["covered_through_ms"])
+        self.assertEqual("complete", snapshot["account"]["result"])
+        self.assertEqual("complete", snapshot["pending_orders"]["result"])
 
     def test_bootstrap_fails_closed_for_partial_extra_and_control_characters(self) -> None:
         for mutate in ("missing", "extra", "control"):

@@ -186,6 +186,33 @@ func connectorTestApp(gateway *connectorGatewayFake, credentialStore *connectorC
 	return app
 }
 
+func TestManagedMT5AccountCanBeDisconnectedAndRemovedAfterTooManyLogins(t *testing.T) {
+	account := MT5ConnectorAccount{AccountID: "mt5vm-account", ConnectionStatus: "disconnected", ConnectionRevision: 8, Persistence: "managed"}
+	app := connectorTestApp(&connectorGatewayFake{disconnectResult: account, prepared: account}, &connectorCredentialStoreFake{})
+	send := func(method, path string) int {
+		request := httptest.NewRequest(method, "/api/v1/execution/connectors/accounts/mt5vm-account"+path, strings.NewReader(`{"expectedRevision":7}`))
+		request.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
+		response, err := app.Test(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		return response.StatusCode
+	}
+	for range executionConnectorRateLimitMax {
+		send(http.MethodPost, "/reconnect")
+	}
+	if status := send(http.MethodPost, "/reconnect"); status != http.StatusTooManyRequests {
+		t.Fatalf("reconnect status=%d, want 429", status)
+	}
+	if status := send(http.MethodPost, "/disconnect"); status != http.StatusAccepted {
+		t.Fatalf("disconnect status=%d, want 202", status)
+	}
+	if status := send(http.MethodDelete, ""); status != http.StatusAccepted {
+		t.Fatalf("delete status=%d, want 202", status)
+	}
+}
+
 func TestManagedMT5ConnectKeepsPasswordOutOfGatewayAndPublicResponse(t *testing.T) {
 	gateway, credentialStore := &connectorGatewayFake{}, &connectorCredentialStoreFake{}
 	app := connectorTestApp(gateway, credentialStore)

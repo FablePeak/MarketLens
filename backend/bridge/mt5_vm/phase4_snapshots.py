@@ -30,6 +30,7 @@ __all__ = [
     "COMPLETE",
     "FAILED",
     "PARTIAL",
+    "ROW_LIMIT_EXCEEDED",
     "collect_snapshots",
     "normalize_account",
     "normalize_instrument",
@@ -44,6 +45,7 @@ COMPLETE = "complete"
 PARTIAL = "partial"
 FAILED = "failed"
 MAX_FAMILY_ROWS = 4_096
+ROW_LIMIT_EXCEEDED = "MT5_SNAPSHOT_ROW_LIMIT_EXCEEDED"
 
 # MT5 exposes these as integer enums; the backend only ever sees these names.
 _ACCOUNT_MODES = {0: "demo", 1: "contest", 2: "real"}
@@ -376,7 +378,7 @@ def _collect_family(rows: Iterable[Any] | None, normalizer, missing_code: str) -
     normalized = []
     for index, row in enumerate(rows):
         if index >= MAX_FAMILY_ROWS:
-            return normalized, PARTIAL, "MT5_SNAPSHOT_ROW_LIMIT_EXCEEDED"
+            return normalized, PARTIAL, ROW_LIMIT_EXCEEDED
         try:
             normalized.append(normalizer(row))
         except SnapshotError as error:

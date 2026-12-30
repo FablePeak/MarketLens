@@ -30,6 +30,7 @@ import {
   removeManagedMT5Account,
   type ExecutionPairingToken,
 } from "@/services/api/resources/executionApi";
+import { userFacingErrorMessage } from "@/services/feedback/errorReporter";
 import {
   applyExecutionAccountsAtom,
   executionAccountsAtom,
@@ -43,6 +44,9 @@ import { Mt5ManagedConnectionDialog } from "./Mt5ManagedConnectionDialog";
 import { PropRiskGuardCard } from "./PropRiskGuardCard";
 
 type BusyAction = "disconnect" | "reconnect" | "remove" | null;
+
+const withReason = (message: string, cause: unknown) =>
+  `${message} (${userFacingErrorMessage(cause)})`;
 
 export function ExecutionAccountManagementDialog({
   account: openedAccount,
@@ -134,10 +138,10 @@ export function ExecutionAccountManagementDialog({
           message: t(successMessageKey),
           variant: "success",
         });
-      } catch {
+      } catch (cause) {
         pushToast({
           title: t("execution.manage.disconnect.errorTitle"),
-          message: t("execution.manage.disconnect.errorMessage"),
+          message: withReason(t("execution.manage.disconnect.errorMessage"), cause),
           variant: "error",
         });
       }
@@ -158,10 +162,10 @@ export function ExecutionAccountManagementDialog({
           message: t("execution.manage.reconnect.successMessage"),
           variant: "success",
         });
-      } catch {
+      } catch (cause) {
         pushToast({
           title: t("execution.manage.reconnect.errorTitle"),
-          message: t("execution.manage.reconnect.errorMessage"),
+          message: withReason(t("execution.manage.reconnect.errorMessage"), cause),
           variant: "error",
         });
       }
@@ -205,10 +209,10 @@ export function ExecutionAccountManagementDialog({
           message: t("execution.manage.remove.successMessage"),
           variant: "success",
         });
-      } catch {
+      } catch (cause) {
         pushToast({
           title: t("execution.manage.remove.errorTitle"),
-          message: t("execution.manage.remove.errorMessage"),
+          message: withReason(t("execution.manage.remove.errorMessage"), cause),
           variant: "error",
         });
       }

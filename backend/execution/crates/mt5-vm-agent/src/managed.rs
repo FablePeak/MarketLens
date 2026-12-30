@@ -530,14 +530,46 @@ pub trait ManagedRuntimeDriver {
             } => {
                 self.heartbeat(&account_id, lease_generation)?;
                 let snapshots = self.snapshot_sync(&account_id, lease_generation, &symbols)?;
-                let history = self.history_sync(&account_id, lease_generation, from_ms, to_ms)?;
-                Ok(ManagedRuntimeOutput::Reconciled {
-                    snapshots,
-                    history,
-                    from_ms,
-                    to_ms,
-                })
+                let history =
+                    read_history_pages(self, &account_id, lease_generation, from_ms, to_ms)?;
+                Ok(ManagedRuntimeOutput::Reconciled { snapshots, history })
             }
+        }
+    }
+}
+
+/// The part of an account's history that one answer of the adapter holds.
+pub struct HistoryPage {
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub families: Value,
+}
+
+/// Reads the window from its start: the adapter says up to where its answer reaches.
+fn read_history_pages<Driver: ManagedRuntimeDriver + ?Sized>(
+    driver: &mut Driver,
+    account_id: &str,
+    lease_generation: u64,
+    from_ms: i64,
+    to_ms: i64,
+) -> Result<Vec<HistoryPage>, &'static str> {
+    let mut pages = Vec::new();
+    let mut start = from_ms;
+    loop {
+        let families = driver.history_sync(account_id, lease_generation, start, to_ms)?;
+        let covered = |family: &str| families[family]["covered_through_ms"].as_i64();
+        let next = covered("orders_history")
+            .zip(covered("deals"))
+            .map(|(orders, deals)| orders.min(deals))
+            .filter(|end| (start + 1..to_ms).contains(end));
+        pages.push(HistoryPage {
+            from_ms: start,
+            to_ms: next.unwrap_or(to_ms),
+            families,
+        });
+        match next {
+            Some(end) => start = end,
+            None => return Ok(pages),
         }
     }
 }
@@ -610,9 +642,7 @@ pub enum ManagedRuntimeOutput {
     Stopped,
     Reconciled {
         snapshots: Value,
-        history: Value,
-        from_ms: i64,
-        to_ms: i64,
+        history: Vec<HistoryPage>,
     },
 }
 
@@ -704,25 +734,55 @@ impl<Driver: ManagedRuntimeDriver + Send + 'static> SlotActorRuntimeDriver<Drive
         if task.kind() != RuntimeTaskKind::Provision {
             return Err("MANAGED_WORKER_LEASE_FENCED");
         }
-        if self
-            .assignments
-            .iter()
-            .flatten()
-            .any(|assignment| assignment.account_id == account_id)
-        {
-            return Err("MANAGED_WORKER_LEASE_CONFLICT");
-        }
-        let index = self
-            .assignments
-            .iter()
-            .position(Option::is_none)
-            .ok_or("TERMINAL_SLOT_CAPACITY_EXHAUSTED")?;
+        let slot = |wanted: &dyn Fn(&Option<ActorAssignment>) -> bool| {
+            self.assignments.iter().position(wanted)
+        };
+        let index = slot(&|slot| {
+            slot.as_ref()
+                .is_some_and(|assignment| assignment.account_id == account_id)
+        })
+        .or_else(|| slot(&Option::is_none))
+        .or_else(|| slot(&|slot| slot.as_ref().is_some_and(|assignment| assignment.poisoned)))
+        .ok_or("TERMINAL_SLOT_CAPACITY_EXHAUSTED")?;
+        self.release_slot(index, account_id, lease_generation)?;
         self.assignments[index] = Some(ActorAssignment {
             account_id: account_id.to_owned(),
             lease_generation,
             poisoned: false,
         });
         Ok(index)
+    }
+
+    /// Stops what an ended lease or a failed cleanup has left in the slot of the next login.
+    fn release_slot(
+        &mut self,
+        index: usize,
+        account_id: &str,
+        lease_generation: u64,
+    ) -> Result<(), &'static str> {
+        let Some(left) = self.assignments[index].clone() else {
+            return Ok(());
+        };
+        if left.account_id == account_id && left.lease_generation > lease_generation {
+            return Err("MANAGED_WORKER_LEASE_CONFLICT");
+        }
+        let stopped = self.execute_on_actor(
+            index,
+            ManagedRuntimeTask::Stop {
+                account_id: left.account_id,
+                lease_generation: left.lease_generation,
+            },
+        );
+        if let Err(error) = stopped
+            && error != "RUNTIME_NOT_FOUND"
+        {
+            if let Some(assignment) = self.assignments[index].as_mut() {
+                assignment.poisoned = true;
+            }
+            return Err(error);
+        }
+        self.assignments[index] = None;
+        Ok(())
     }
 
     fn execute_actor_batch(
@@ -963,7 +1023,7 @@ impl ManagedRuntimeDriver for ProcessRuntimeDriver {
         let heartbeat = RuntimeDriver::heartbeat(self, account_id, lease_generation)
             .map_err(|error| error.error_class)?;
         if !heartbeat.healthy || !heartbeat.login_matches || !heartbeat.server_matches {
-            return Err("MANAGED_WORKER_RUNTIME_DEGRADED");
+            return Err(RUNTIME_DEGRADED);
         }
         Ok(())
     }
@@ -1005,8 +1065,13 @@ pub struct ManagedWorker<Driver> {
     leases: HashMap<String, u64>,
     /// Those of `leases` that the last heartbeat has renewed.
     renewed_leases: HashMap<String, u64>,
+    /// Since when the heartbeat of a runtime fails, and its last error.
+    failing_runtimes: HashMap<String, (Instant, &'static str)>,
     sync_sequences: HashMap<String, i64>,
 }
+
+/// The runtime answers, but MT5 has no connection to its broker or shows another account.
+const RUNTIME_DEGRADED: &str = "MANAGED_WORKER_RUNTIME_DEGRADED";
 
 /// The code that the gateway stores. The operator's log gets it too: the worker goes on after a failed
 /// command, so nothing else would tell there why a login failed.
@@ -1106,6 +1171,7 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
             worker_substrate: worker_substrate.to_owned(),
             leases: HashMap::new(),
             renewed_leases: HashMap::new(),
+            failing_runtimes: HashMap::new(),
             sync_sequences: HashMap::new(),
         })
     }
@@ -1127,6 +1193,7 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
                 lease_generation: *lease_generation,
             })
             .collect::<Vec<_>>();
+        let mut lost = Vec::new();
         if self.driver.takes_batches() {
             let tasks = leases
                 .iter()
@@ -1139,13 +1206,22 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
             if results.len() != leases.len() {
                 return Err(ManagedError("MANAGED_WORKER_ACTOR_RESULT_INVALID"));
             }
-            leases = leases
-                .into_iter()
-                .zip(results)
-                .filter_map(|(lease, result)| {
-                    matches!(result, Ok(ManagedRuntimeOutput::Heartbeat)).then_some(lease)
-                })
-                .collect();
+            let mut alive = Vec::with_capacity(leases.len());
+            for (lease, result) in leases.into_iter().zip(results) {
+                let code = match result {
+                    Ok(ManagedRuntimeOutput::Heartbeat) => {
+                        self.failing_runtimes.remove(&lease.account_id);
+                        alive.push(lease);
+                        continue;
+                    }
+                    Ok(_) => "MANAGED_WORKER_ACTOR_RESULT_INVALID",
+                    Err(code) => code,
+                };
+                if self.gives_up(&lease.account_id, code) {
+                    lost.push(lease);
+                }
+            }
+            leases = alive;
         } else {
             for lease in &leases {
                 self.driver
@@ -1166,7 +1242,50 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
             .into_iter()
             .map(|lease| (lease.account_id, lease.lease_generation))
             .collect();
+        self.stop_lost_runtimes(lost);
         Ok(())
+    }
+
+    /// A runtime that still answers has until the end of its lease to reach its broker again.
+    fn gives_up(&mut self, account_id: &str, code: &'static str) -> bool {
+        let (since, last_code) = self
+            .failing_runtimes
+            .entry(account_id.to_owned())
+            .or_insert((Instant::now(), ""));
+        if *last_code != code {
+            eprintln!("managed MT5 worker: Heartbeat failed: {code}");
+            *last_code = code;
+        }
+        code != RUNTIME_DEGRADED
+            || since.elapsed() >= Duration::from_millis(self.session.lease_ttl_ms)
+    }
+
+    /// The gateway gives the account a new lease and login once the old lease ends. A runtime that does
+    /// not stop stays among the leases, so the next heartbeat tries again.
+    fn stop_lost_runtimes(&mut self, lost: Vec<WorkerLeaseClaim>) {
+        if lost.is_empty() {
+            return;
+        }
+        let tasks = lost
+            .iter()
+            .map(|lease| ManagedRuntimeTask::Stop {
+                account_id: lease.account_id.clone(),
+                lease_generation: lease.lease_generation,
+            })
+            .collect();
+        let results = self.execute_while_alive(tasks, HashMap::new());
+        for (lease, result) in lost.into_iter().zip(results) {
+            if matches!(result, Ok(ManagedRuntimeOutput::Stopped)) {
+                self.forget_runtime(&lease.account_id);
+            }
+        }
+    }
+
+    fn forget_runtime(&mut self, account_id: &str) {
+        self.leases.remove(account_id);
+        self.renewed_leases.remove(account_id);
+        self.failing_runtimes.remove(account_id);
+        self.sync_sequences.remove(account_id);
     }
 
     pub fn poll_and_process(&mut self) -> Result<(), ManagedError> {
@@ -1253,24 +1372,15 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
                     Ok(json!({"status": "synchronizing"}))
                 }
                 Ok(ManagedRuntimeOutput::Stopped) => {
-                    self.leases.remove(&command.account_id);
-                    self.renewed_leases.remove(&command.account_id);
-                    self.sync_sequences.remove(&command.account_id);
+                    self.forget_runtime(&command.account_id);
                     Ok(json!({"status": "stopped"}))
                 }
-                Ok(ManagedRuntimeOutput::Reconciled {
-                    snapshots,
-                    history,
-                    from_ms,
-                    to_ms,
-                }) => self
+                Ok(ManagedRuntimeOutput::Reconciled { snapshots, history }) => self
                     .post_reconcile_output(
                         &command.account_id,
                         command.lease_generation,
                         snapshots,
                         history,
-                        from_ms,
-                        to_ms,
                     )
                     .map(
                         |_| json!({"status": "ready", "snapshotFamilies": 4, "historyFamilies": 2}),
@@ -1290,15 +1400,16 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
     fn execute_while_alive(
         &mut self,
         tasks: Vec<ManagedRuntimeTask>,
-        mut claims: HashMap<String, u64>,
+        claims: HashMap<String, u64>,
     ) -> Vec<Result<ManagedRuntimeOutput, &'static str>> {
         let interval = self.heartbeat_interval();
-        claims.extend(self.renewed_leases.clone());
+        let mut leases = self.renewed_leases.clone();
+        leases.extend(claims);
         let request = WorkerHeartbeatRequest {
             protocol_version: self.session.protocol_version,
             worker_id: self.session.worker_id.clone(),
             session_generation: self.session.session_generation,
-            leases: claims
+            leases: leases
                 .into_iter()
                 .map(|(account_id, lease_generation)| WorkerLeaseClaim {
                     account_id,
@@ -1393,14 +1504,10 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
                 let connection_revision = connection_revision.expect("validated revision");
                 let ea_bootstrap =
                     self.ea_bootstrap_for_command(ea_bootstrap_token, connection_revision)?;
-                if let Some(current) = self.leases.get(&command.account_id) {
-                    return if *current == command.lease_generation {
-                        Ok(ParallelPreparation::Immediate(Ok(
-                            json!({"status": "already_running"}),
-                        )))
-                    } else {
-                        Err(ManagedError("MANAGED_WORKER_LEASE_CONFLICT"))
-                    };
+                if self.already_runs(command)? {
+                    return Ok(ParallelPreparation::Immediate(Ok(
+                        json!({"status": "already_running"}),
+                    )));
                 }
                 let credential = self.client.consume_credential_grant(
                     &self.session,
@@ -1410,6 +1517,8 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
                     credential_grant
                         .ok_or(ManagedError("MANAGED_WORKER_CREDENTIAL_GRANT_MISSING"))?,
                 )?;
+                // The slot stops the runtime of an older lease before it logs in.
+                self.forget_runtime(&command.account_id);
                 Ok(ParallelPreparation::Task(Some(
                     ManagedRuntimeTask::Provision {
                         account_id: command.account_id.clone(),
@@ -1428,10 +1537,11 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
                     return Err(ManagedError("MANAGED_WORKER_STOP_PAYLOAD_INVALID"));
                 }
                 match self.leases.get(&command.account_id) {
-                    Some(current) if *current == command.lease_generation => {
+                    // The runtime may be one of an older lease.
+                    Some(current) if *current <= command.lease_generation => {
                         Ok(ParallelPreparation::Task(Some(ManagedRuntimeTask::Stop {
                             account_id: command.account_id.clone(),
-                            lease_generation: command.lease_generation,
+                            lease_generation: *current,
                         })))
                     }
                     Some(_) => Err(ManagedError("MANAGED_WORKER_LEASE_FENCED")),
@@ -1448,18 +1558,31 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
                     return Err(ManagedError("MANAGED_WORKER_RECONCILE_PAYLOAD_INVALID"));
                 }
                 self.require_lease(command)?;
-                let to_ms = unix_time_ms() as i64;
-                let from_ms = to_ms.saturating_sub(self.history_lookback_ms);
                 Ok(ParallelPreparation::Task(Some(
-                    ManagedRuntimeTask::Reconcile {
-                        account_id: command.account_id.clone(),
-                        lease_generation: command.lease_generation,
-                        symbols: self.sync_symbols.clone(),
-                        from_ms,
-                        to_ms,
-                    },
+                    self.reconcile_task(command),
                 )))
             }
+        }
+    }
+
+    fn reconcile_task(&self, command: &WorkerControlCommand) -> ManagedRuntimeTask {
+        let to_ms = unix_time_ms() as i64;
+        ManagedRuntimeTask::Reconcile {
+            account_id: command.account_id.clone(),
+            lease_generation: command.lease_generation,
+            symbols: self.sync_symbols.clone(),
+            from_ms: to_ms.saturating_sub(self.history_lookback_ms),
+            to_ms,
+        }
+    }
+
+    /// Refuses a login that a newer lease has already replaced.
+    fn already_runs(&self, command: &WorkerControlCommand) -> Result<bool, ManagedError> {
+        match self.leases.get(&command.account_id) {
+            Some(current) if *current > command.lease_generation => {
+                Err(ManagedError("MANAGED_WORKER_LEASE_CONFLICT"))
+            }
+            current => Ok(current == Some(&command.lease_generation)),
         }
     }
 
@@ -1468,9 +1591,7 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
         account_id: &str,
         lease_generation: u64,
         snapshots: Value,
-        history: Value,
-        from_ms: i64,
-        to_ms: i64,
+        history: Vec<HistoryPage>,
     ) -> Result<(), ManagedError> {
         let snapshot_object = snapshots
             .as_object()
@@ -1492,26 +1613,29 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
                 fragment,
             )?;
         }
-        let history_object = history
-            .as_object()
-            .filter(|object| object.len() == 2)
-            .ok_or(ManagedError("MANAGED_WORKER_HISTORY_FRAGMENT_INVALID"))?;
-        for family in ["orders_history", "deals"] {
-            let sequence = self.next_sync_sequence(account_id)?;
-            let fragment = history_object
-                .get(family)
+        for page in history {
+            let families = page
+                .families
+                .as_object()
+                .filter(|object| object.len() == 2)
                 .ok_or(ManagedError("MANAGED_WORKER_HISTORY_FRAGMENT_INVALID"))?;
-            self.client.post_history(
-                &self.session,
-                account_id,
-                lease_generation,
-                sequence,
-                observed_at_ms,
-                from_ms,
-                to_ms,
-                family,
-                fragment,
-            )?;
+            for family in ["orders_history", "deals"] {
+                let sequence = self.next_sync_sequence(account_id)?;
+                let fragment = families
+                    .get(family)
+                    .ok_or(ManagedError("MANAGED_WORKER_HISTORY_FRAGMENT_INVALID"))?;
+                self.client.post_history(
+                    &self.session,
+                    account_id,
+                    lease_generation,
+                    sequence,
+                    observed_at_ms,
+                    page.from_ms,
+                    page.to_ms,
+                    family,
+                    fragment,
+                )?;
+            }
         }
         Ok(())
     }
@@ -1592,6 +1716,7 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
         }
         self.leases.clear();
         self.renewed_leases.clear();
+        self.failing_runtimes.clear();
         self.sync_sequences.clear();
         self.session = self.client.hello(request)?;
         Ok(())
@@ -1687,12 +1812,14 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
                 let connection_revision = connection_revision.expect("validated revision");
                 let ea_bootstrap =
                     self.ea_bootstrap_for_command(ea_bootstrap_token, connection_revision)?;
-                if let Some(current) = self.leases.get(&command.account_id) {
-                    return if *current == command.lease_generation {
-                        Ok(json!({"status": "already_running"}))
-                    } else {
-                        Err(ManagedError("MANAGED_WORKER_LEASE_CONFLICT"))
-                    };
+                if self.already_runs(command)? {
+                    return Ok(json!({"status": "already_running"}));
+                }
+                if let Some(older) = self.leases.get(&command.account_id).copied() {
+                    self.driver
+                        .stop(&command.account_id, older)
+                        .map_err(ManagedError)?;
+                    self.forget_runtime(&command.account_id);
                 }
                 let credential = self.client.consume_credential_grant(
                     &self.session,
@@ -1726,8 +1853,7 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
                 self.driver
                     .stop(&command.account_id, command.lease_generation)
                     .map_err(ManagedError)?;
-                self.leases.remove(&command.account_id);
-                self.sync_sequences.remove(&command.account_id);
+                self.forget_runtime(&command.account_id);
                 Ok(json!({"status": "stopped"}))
             }
             WorkerCommandKind::ReconcileAccount => {
@@ -1752,72 +1878,20 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
     }
 
     fn reconcile(&mut self, command: &WorkerControlCommand) -> Result<(), ManagedError> {
-        self.driver
-            .heartbeat(&command.account_id, command.lease_generation)
-            .map_err(ManagedError)?;
-        let snapshots = self
-            .driver
-            .snapshot_sync(
+        let task = self.reconcile_task(command);
+        match self.driver.execute_task(task).map_err(ManagedError)? {
+            ManagedRuntimeOutput::Reconciled { snapshots, history } => self.post_reconcile_output(
                 &command.account_id,
                 command.lease_generation,
-                &self.sync_symbols,
-            )
-            .map_err(ManagedError)?;
-        let snapshot_object = snapshots
-            .as_object()
-            .filter(|object| object.len() == 4)
-            .ok_or(ManagedError("MANAGED_WORKER_SNAPSHOT_FRAGMENT_INVALID"))?;
-        let observed_at_ms = unix_time_ms() as i64;
-        for family in ["account", "positions", "pending_orders", "instruments"] {
-            let sequence = self.next_sync_sequence(&command.account_id)?;
-            let fragment = snapshot_object
-                .get(family)
-                .ok_or(ManagedError("MANAGED_WORKER_SNAPSHOT_FRAGMENT_INVALID"))?;
-            self.client.post_snapshot(
-                &self.session,
-                &command.account_id,
-                command.lease_generation,
-                sequence,
-                observed_at_ms,
-                family,
-                fragment,
-            )?;
+                snapshots,
+                history,
+            ),
+            _ => Err(ManagedError("MANAGED_WORKER_ACTOR_RESULT_INVALID")),
         }
-        let to_ms = unix_time_ms() as i64;
-        let from_ms = to_ms.saturating_sub(self.history_lookback_ms);
-        let history = self
-            .driver
-            .history_sync(
-                &command.account_id,
-                command.lease_generation,
-                from_ms,
-                to_ms,
-            )
-            .map_err(ManagedError)?;
-        let history_object = history
-            .as_object()
-            .filter(|object| object.len() == 2)
-            .ok_or(ManagedError("MANAGED_WORKER_HISTORY_FRAGMENT_INVALID"))?;
-        for family in ["orders_history", "deals"] {
-            let sequence = self.next_sync_sequence(&command.account_id)?;
-            let fragment = history_object
-                .get(family)
-                .ok_or(ManagedError("MANAGED_WORKER_HISTORY_FRAGMENT_INVALID"))?;
-            self.client.post_history(
-                &self.session,
-                &command.account_id,
-                command.lease_generation,
-                sequence,
-                observed_at_ms,
-                from_ms,
-                to_ms,
-                family,
-                fragment,
-            )?;
-        }
-        Ok(())
     }
 
+    /// The gateway keeps the last number of an account, also over a new login or a restart of this
+    /// worker, and refuses any that is not above it. So the numbers follow the clock.
     fn next_sync_sequence(&mut self, account_id: &str) -> Result<i64, ManagedError> {
         let sequence = self
             .sync_sequences
@@ -1825,7 +1899,8 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
             .or_insert(0);
         *sequence = sequence
             .checked_add(1)
-            .ok_or(ManagedError("MANAGED_WORKER_SYNC_SEQUENCE_EXHAUSTED"))?;
+            .ok_or(ManagedError("MANAGED_WORKER_SYNC_SEQUENCE_EXHAUSTED"))?
+            .max(unix_time_ms() as i64);
         Ok(*sequence)
     }
 }

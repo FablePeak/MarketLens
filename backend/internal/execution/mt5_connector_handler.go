@@ -69,8 +69,9 @@ func (h *Handler) registerMT5ConnectorRoutes(router fiber.Router) {
 	router.Get("/execution/connectors/accounts/:accountId/snapshot", h.requireAuth, h.requestRateLimit, h.requireActiveSession, h.getMT5ConnectorReadState)
 	router.Get("/execution/connectors/accounts/:accountId/history", h.requireAuth, h.requestRateLimit, h.requireActiveSession, h.getMT5ConnectorHistory)
 	router.Post("/execution/connectors/accounts/:accountId/reconnect", h.requireAuth, h.requestRateLimit, h.requireActiveSession, h.mutationRateLimit, h.connectorRateLimit, h.reconnectMT5Account)
-	router.Post("/execution/connectors/accounts/:accountId/disconnect", h.requireAuth, h.requestRateLimit, h.requireActiveSession, h.mutationRateLimit, h.connectorRateLimit, h.disconnectMT5Account)
-	router.Delete("/execution/connectors/accounts/:accountId", h.requireAuth, h.requestRateLimit, h.requireActiveSession, h.mutationRateLimit, h.connectorRateLimit, h.deleteMT5Account)
+	// The connector limit holds back logins at a broker. It must not keep an account connected.
+	router.Post("/execution/connectors/accounts/:accountId/disconnect", h.requireAuth, h.requestRateLimit, h.requireActiveSession, h.mutationRateLimit, h.disconnectMT5Account)
+	router.Delete("/execution/connectors/accounts/:accountId", h.requireAuth, h.requestRateLimit, h.requireActiveSession, h.mutationRateLimit, h.deleteMT5Account)
 	// This exact route is for private workers, not browsers. Its unpredictable,
 	// one-time, worker/session/lease-bound grant is consumed by Rust before any
 	// credential-store read. Production proxies must not publish this path publicly.

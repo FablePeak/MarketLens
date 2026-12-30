@@ -76,3 +76,9 @@ test("account actions use the revision the account has now, not the one the dial
   assert.match(dialog, /const latest = \(await refreshAccounts\(\)\)\.find\(/);
   assert.match(dialog, /useAtomValue\(executionAccountsAtom\)\.find\(/);
 });
+
+test("an account action that fails says why", () => {
+  const dialog = source("src/components/trade/ExecutionAccountManagementDialog.tsx");
+
+  assert.equal((dialog.match(/withReason\(t\("execution\.manage\.\w+\.errorMessage"\), cause\)/g) ?? []).length, 3);
+});

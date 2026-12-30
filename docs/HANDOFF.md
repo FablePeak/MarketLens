@@ -2,12 +2,24 @@
 
 Last updated: 2026-12-30.
 
-## The first web login of a managed MT5 account failed; fixed, waits for a deploy (2026-12-30)
+## A managed MT5 account stuck on MANAGED_WORKER_LEASE_CONFLICT; fixed, waits for a deploy (2026-12-30)
+
+User, after the deploy of `15a23395`: the account's dialog said "MT5 did not get ready (MANAGED_WORKER_LEASE_CONFLICT)", and "Disconnect terminal" said "Could not disconnect".
+
+- **Next, by the user, on the production host**: `git pull`, `.\run-backend-production.ps1`. That also ends the stuck session; the worker then logs the account in by itself.
+- The worker kept the MT5 of an ended lease and refused every new login of the account. A new lease now stops the old MT5 first, also when an earlier cleanup failed, and an MT5 whose
+  heartbeat fails is stopped (at once, or after the 45 s of its lease if only the broker connection is gone). `worker.log` says "Heartbeat failed: <code>".
+- What broke the first session is not proven, `worker.log` of the host was not seen. Two faults that do it were found and reproduced in tests: about 50 closed trades within 7 days made
+  the adapter's answer larger than its 64 KiB line, and the adapter ended (now 224 KiB, and a long history comes in pages); and after one successful synchronization every later login
+  failed, because the worker's numbers began at 1 again and the gateway refuses a number it has seen (now they follow the clock).
+- "Could not disconnect": Disconnect and Remove shared the limit of 6 logins in 5 minutes. They no longer do, and the web adds the reason to a failed action.
+- Checked: worker, adapter, gateway, Go and web tests, each fault first reproduced. **Not checked**: a real broker login.
+
+## The first web login of a managed MT5 account failed; fixed and deployed (2026-12-30)
 
 User: the first account connected on the web ended in "Degraded", and Disconnect did nothing. The worker runs on the production host since commit `8777860f`.
 
-- **Next, by the user, on the production host**: `git pull`, `.\run-backend-production.ps1` (the setup need not run again), then connect the Demo account on the web again.
-  If the web then says that MT5 got no answer from the server: log in to that broker's server once in the host's market-data MT5, then connect again.
+- Deployed by the user with `15a23395`. If the web says that MT5 got no answer from the server: log in to that broker's server once in the host's market-data MT5, then connect again.
 - Why the login failed: the worker asked MT5 to log in before MT5 could be called, which started a second MT5 without the EA's profile; and MT5 opens no connection to a server
   that is missing in its own `servers.dat`. The worker now waits for MT5 and copies the best broker list of the MT5s on the host before every login. That the list was the cause on the
   production host is inferred from its MT5 journal, not proven.

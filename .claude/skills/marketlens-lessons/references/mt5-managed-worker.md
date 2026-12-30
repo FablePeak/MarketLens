@@ -139,3 +139,28 @@ Measured with MT5 build 6333 and 6410 on Windows 10, 2026-12-30. No broker login
 - There is no PostgreSQL on the dev computer. The tests `managed_database_*` are ignored locally and run in the CI job `execution-rust`. Wait for that job before asking for a deploy.
 - They share one database: an account that another test left queued is placed on your worker as well. Give the worker room for it and pick commands by `account_id`.
   Added: 2026-12-30.
+
+### A new lease must replace the old runtime, not collide with it
+- Symptom: the account stayed on `MANAGED_WORKER_LEASE_CONFLICT`; only a restart of the worker helped.
+- Cause: a runtime whose heartbeat failed was left out of the claims without a word but kept in `leases`. Its lease ended, the gateway sent a login with the next generation, and the
+  worker refused it because "the account runs already".
+- Do: the generation decides: an equal one is a repeat, a lower one is outdated, a higher one stops what is there first (`release_slot`). Anything that drops a runtime from the
+  heartbeat must log the code and stop the runtime (`gives_up`, `stop_lost_runtimes`).
+- The code on the web is the last one, not the first: the cause is further up in `worker.log`. Added: 2026-12-30.
+
+### Measure an answer before it is sent, and page it
+- Symptom: accounts with some 50 closed trades in the window broke after the login; empty test accounts never did.
+- Cause: the adapter treats an oversized frame as fatal and ends. The size was never tested with rows.
+- Do: `_fits_one_frame`; history is halved until it fits and `covered_through_ms` says from where to ask on; `read_history_pages` loops. Rows that cannot fit are cut and the family is
+  "partial". Keep a frame below the gateway's request limit (256 KiB).
+- Where: `phase1_adapter.py`, `managed.rs`. Added: 2026-12-30.
+
+### Numbers that the gateway remembers must survive a restart of the worker
+- Symptom: the first login of an account synchronized, every later one failed with `MANAGED_WORKER_SESSION_FENCED` (HTTP 409, `SYNC_REPLAYED_SEQUENCE`).
+- Cause: `sync_sequences` began at 1 for each login, while `execution_mt5_vm_sync_state` keeps the last number per account and family.
+- Do: numbers follow the clock (`next_sync_sequence`). Test two logins in a row, not one. Added: 2026-12-30.
+
+### Do not put the way out behind the limit of the way in
+- Symptom: "Could not disconnect" after a few tries to connect: HTTP 429.
+- Do: `connectorRateLimit` (6 in 5 minutes) is for logins only; disconnect and delete have `mutationRateLimit`. A `catch {}` with a fixed sentence hid the 429: show the reason.
+- Where: `mt5_connector_handler.go`, test `TestManagedMT5AccountCanBeDisconnectedAndRemovedAfterTooManyLogins`. Added: 2026-12-30.

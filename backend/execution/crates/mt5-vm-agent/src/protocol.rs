@@ -12,7 +12,9 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::{AGENT_PROTOCOL_VERSION, is_safe_identifier};
 
 pub const IPC_KEY_BYTES: usize = 32;
-pub const MAX_FRAME_BYTES: usize = 64 * 1024;
+/// One line between the worker and its adapter. A family of an account goes on to the gateway in one
+/// request, which takes at most 256 KiB.
+pub const MAX_FRAME_BYTES: usize = 224 * 1024;
 pub const MAX_FRAME_TTL_MS: u64 = 60_000;
 pub const MAX_FUTURE_SKEW_MS: u64 = 30_000;
 

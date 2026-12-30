@@ -256,6 +256,7 @@ Last updated: 2026-12-30.
   list of the MT5s on the host, so a rare broker must have been used once in one of them. Its MT5 does not update itself (that asks for
   administrator rights); when a broker wants a newer build, update the market-data MT5 and run `tools/Setup-ManagedMT5.ps1` again.
 - The worker runs only while its Windows user is signed in on the host (MT5 needs a desktop).
+- Managed MT5 accounts with more than about 500 open positions and orders do not become Ready: one answer of the adapter holds 224 KiB, and what does not fit is reported as partial.
 - Python tests in `backend/bridge/mt5_vm` are not part of CI. `test_production_host_provision`, `test_production_webrequest_probe`, `test_changed_line_coverage`,
   `test_managed_gauntlet`, `test_managed_mutation_runner`, `test_local_image_automation` and parts of `test_managed_safety_contracts`,
   `test_live_readonly_matrix` and `test_terminal_python_api_bootstrap` test scripts that were removed from the tree, and fail.

@@ -307,11 +307,14 @@ fn slot_actor_wrappers_and_failure_cleanup_are_fenced() {
         success.history_sync("account-a", 1, 1, 2),
         Err("MANAGED_WORKER_ACTOR_BATCH_REQUIRED")
     );
+    success
+        .provision("account-a", 2, synthetic_credential(), "EURUSD", None)
+        .unwrap();
     assert_eq!(
-        success.provision("account-a", 2, synthetic_credential(), "EURUSD", None),
+        success.provision("account-a", 1, synthetic_credential(), "EURUSD", None),
         Err("MANAGED_WORKER_LEASE_CONFLICT")
     );
-    success.stop("account-a", 1).unwrap();
+    success.stop("account-a", 2).unwrap();
 
     let mut recoverable = SlotActorRuntimeDriver::new(vec![VariantDriver(
         VariantBehavior::ProvisionFailsStopSucceeds,
@@ -397,14 +400,11 @@ fn slot_actor_wrappers_and_failure_cleanup_are_fenced() {
         },
     ]);
     assert!(matches!(outputs[0], Ok(ManagedRuntimeOutput::Provisioned)));
-    assert!(matches!(
-        outputs[1],
-        Ok(ManagedRuntimeOutput::Reconciled {
-            from_ms: 10,
-            to_ms: 20,
-            ..
-        })
-    ));
+    let Ok(ManagedRuntimeOutput::Reconciled { history, .. }) = &outputs[1] else {
+        panic!("the account is synchronized");
+    };
+    assert_eq!(1, history.len());
+    assert_eq!((10, 20), (history[0].from_ms, history[0].to_ms));
 }
 
 fn command_with_bootstrap(
@@ -2244,16 +2244,16 @@ fn parallel_bare_metal_provision_and_lease_branches_are_fenced() {
     let conflicting_id = "63000000-0000-4000-8000-000000000003";
     let stale_stop_id = "63000000-0000-4000-8000-000000000004";
     let invalid_reconcile_id = "63000000-0000-4000-8000-000000000005";
-    let mut conflicting = command_with_bootstrap(
+    let mut outdated = command_with_bootstrap(
         WorkerCommandKind::ProvisionAccount,
         conflicting_id,
         r#"{"connectionRevision":1}"#,
         Some(grant),
         Some(ea_token),
     );
-    conflicting.lease_generation = 4;
+    outdated.lease_generation = 2;
     let mut stale_stop = command(WorkerCommandKind::StopAccount, stale_stop_id, "{}", None);
-    stale_stop.lease_generation = 4;
+    stale_stop.lease_generation = 2;
     let responses = vec![
         ("200 OK", hello_response()),
         (
@@ -2284,7 +2284,7 @@ fn parallel_bare_metal_provision_and_lease_branches_are_fenced() {
         ),
         ("200 OK", ack_response(duplicate_id, "received")),
         ("200 OK", ack_response(duplicate_id, "succeeded")),
-        ("200 OK", poll_response(vec![conflicting])),
+        ("200 OK", poll_response(vec![outdated])),
         ("200 OK", ack_response(conflicting_id, "received")),
         ("200 OK", ack_response(conflicting_id, "failed")),
         ("200 OK", poll_response(vec![stale_stop])),
@@ -2724,4 +2724,401 @@ fn session_rotation_stops_old_runtime_before_accepting_new_generation() {
         captured.recv_timeout(Duration::from_secs(5)).unwrap();
     }
     server.join().unwrap();
+}
+
+#[derive(Default)]
+struct ScriptedRuntime {
+    events: Vec<String>,
+    heartbeat_error: Option<&'static str>,
+    failing_stops: usize,
+    history_page_ms: Option<i64>,
+}
+
+/// The test keeps a handle: the slot actor owns the driver itself.
+#[derive(Clone, Default)]
+struct ScriptedDriver(Arc<Mutex<ScriptedRuntime>>);
+
+impl ScriptedDriver {
+    fn set(&self, change: impl FnOnce(&mut ScriptedRuntime)) {
+        change(&mut self.0.lock().unwrap());
+    }
+
+    fn take_events(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.lock().unwrap().events)
+    }
+}
+
+impl ManagedRuntimeDriver for ScriptedDriver {
+    fn provision(
+        &mut self,
+        account_id: &str,
+        lease_generation: u64,
+        _credential: CredentialMaterial,
+        _probe_symbol: &str,
+        _ea_bootstrap: Option<EaBootstrapMaterial>,
+    ) -> Result<(), &'static str> {
+        self.set(|runtime| {
+            runtime
+                .events
+                .push(format!("provision:{account_id}:{lease_generation}"));
+        });
+        Ok(())
+    }
+
+    fn heartbeat(&mut self, _account_id: &str, _lease_generation: u64) -> Result<(), &'static str> {
+        self.0.lock().unwrap().heartbeat_error.map_or(Ok(()), Err)
+    }
+
+    fn stop(&mut self, account_id: &str, lease_generation: u64) -> Result<(), &'static str> {
+        let mut runtime = self.0.lock().unwrap();
+        runtime
+            .events
+            .push(format!("stop:{account_id}:{lease_generation}"));
+        if runtime.failing_stops > 0 {
+            runtime.failing_stops -= 1;
+            return Err("RUNTIME_CLEANUP_FAILED");
+        }
+        Ok(())
+    }
+
+    fn snapshot_sync(
+        &mut self,
+        account_id: &str,
+        lease_generation: u64,
+        symbols: &[String],
+    ) -> Result<Value, &'static str> {
+        FakeDriver::default().snapshot_sync(account_id, lease_generation, symbols)
+    }
+
+    fn history_sync(
+        &mut self,
+        account_id: &str,
+        lease_generation: u64,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<Value, &'static str> {
+        let mut runtime = self.0.lock().unwrap();
+        let covered = runtime
+            .history_page_ms
+            .map_or(to_ms, |page| to_ms.min(from_ms + page));
+        runtime
+            .events
+            .push(format!("history:{}", covered - from_ms));
+        FakeDriver::default().history_sync(account_id, lease_generation, from_ms, covered)
+    }
+}
+
+const HEARTBEAT_RESPONSE: (&str, &str) = (
+    "200 OK",
+    r#"{"ok":true,"serverTimeMs":2,"nextHeartbeatInMs":15000,"leaseTtlMs":45000}"#,
+);
+
+fn command_in_lease(
+    kind: WorkerCommandKind,
+    command_id: &str,
+    lease_generation: u64,
+) -> WorkerControlCommand {
+    let provision = kind == WorkerCommandKind::ProvisionAccount;
+    let mut command = command(
+        kind,
+        command_id,
+        if provision {
+            r#"{"connectionRevision":1}"#
+        } else {
+            "{}"
+        },
+        provision.then_some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"),
+    );
+    command.lease_generation = lease_generation;
+    command
+}
+
+/// What the gateway answers while the worker runs one login.
+fn provision_responses(
+    command_id: &str,
+    lease_generation: u64,
+) -> Vec<(&'static str, &'static str)> {
+    vec![
+        (
+            "200 OK",
+            poll_response(vec![command_in_lease(
+                WorkerCommandKind::ProvisionAccount,
+                command_id,
+                lease_generation,
+            )]),
+        ),
+        ("200 OK", ack_response(command_id, "received")),
+        (
+            "200 OK",
+            r#"{"login":"12345678","password":"one-use-password","server":"Broker-Demo"}"#,
+        ),
+        ("200 OK", ack_response(command_id, "succeeded")),
+    ]
+}
+
+/// A worker of one slot, as on the production host, and the requests that it sends after its hello.
+fn one_slot_worker(
+    driver: &ScriptedDriver,
+    hello: &'static str,
+    responses: Vec<(&'static str, &'static str)>,
+) -> (
+    ManagedWorker<SlotActorRuntimeDriver<ScriptedDriver>>,
+    impl FnOnce() -> Vec<String>,
+) {
+    let expected = responses.len();
+    let (base_url, captured, server) =
+        serve_scripted([vec![("200 OK", hello)], responses].concat());
+    let client = managed_client(&base_url);
+    let session = client.hello(&hello_request()).unwrap();
+    let worker = ManagedWorker::new(
+        client,
+        session,
+        SlotActorRuntimeDriver::new(vec![driver.clone()]).expect("one actor"),
+        "EURUSD".into(),
+        vec!["EURUSD".into()],
+        7 * 24 * 60 * 60 * 1_000,
+    )
+    .unwrap();
+    (worker, move || {
+        let requests = (0..=expected)
+            .map(|_| captured.recv_timeout(Duration::from_secs(5)).unwrap())
+            .skip(1)
+            .collect();
+        server.join().unwrap();
+        requests
+    })
+}
+
+#[test]
+fn a_new_lease_of_the_account_replaces_its_old_runtime() {
+    let first = "71000000-0000-4000-8000-000000000001";
+    let second = "71000000-0000-4000-8000-000000000002";
+    let outdated = "71000000-0000-4000-8000-000000000003";
+    let driver = ScriptedDriver::default();
+    let mut responses = provision_responses(first, 3);
+    responses.extend(provision_responses(second, 4));
+    responses.extend(provision_responses(outdated, 3));
+    let last = responses.len() - 1;
+    responses.remove(last - 1);
+    responses[last - 1] = ("200 OK", ack_response(outdated, "failed"));
+    let (mut worker, requests) = one_slot_worker(&driver, hello_response(), responses);
+
+    for _ in 0..3 {
+        worker.poll_and_process().unwrap();
+    }
+
+    let requests = requests();
+    assert!(
+        requests[7].contains(r#""ack":"succeeded""#),
+        "{}",
+        requests[7]
+    );
+    assert!(requests[10].contains("MANAGED_WORKER_LEASE_CONFLICT"));
+    assert_eq!(
+        [
+            "provision:account-01:3",
+            "stop:account-01:3",
+            "provision:account-01:4"
+        ],
+        driver.take_events().as_slice()
+    );
+}
+
+#[test]
+fn a_stop_in_a_new_lease_stops_the_old_runtime() {
+    let provision = "72000000-0000-4000-8000-000000000001";
+    let stop = "72000000-0000-4000-8000-000000000002";
+    let driver = ScriptedDriver::default();
+    let mut responses = provision_responses(provision, 3);
+    responses.extend([
+        (
+            "200 OK",
+            poll_response(vec![command_in_lease(
+                WorkerCommandKind::StopAccount,
+                stop,
+                4,
+            )]),
+        ),
+        ("200 OK", ack_response(stop, "received")),
+        ("200 OK", ack_response(stop, "succeeded")),
+    ]);
+    let (mut worker, requests) = one_slot_worker(&driver, hello_response(), responses);
+
+    worker.poll_and_process().unwrap();
+    worker.poll_and_process().unwrap();
+
+    assert!(requests()[6].contains(r#""ack":"succeeded""#));
+    assert_eq!(
+        ["provision:account-01:3", "stop:account-01:3"],
+        driver.take_events().as_slice()
+    );
+}
+
+#[test]
+fn a_runtime_that_no_longer_answers_is_stopped_until_its_slot_is_free() {
+    let provision = "73000000-0000-4000-8000-000000000001";
+    let driver = ScriptedDriver::default();
+    let mut responses = provision_responses(provision, 3);
+    responses.extend([HEARTBEAT_RESPONSE; 4]);
+    let (mut worker, requests) = one_slot_worker(&driver, hello_response(), responses);
+
+    worker.poll_and_process().unwrap();
+    worker.control_heartbeat().unwrap();
+    driver.set(|runtime| {
+        runtime.events.clear();
+        runtime.heartbeat_error = Some("ADAPTER_IPC_DISCONNECTED");
+        runtime.failing_stops = 1;
+    });
+    for _ in 0..3 {
+        worker.control_heartbeat().unwrap();
+    }
+
+    let requests = requests();
+    assert!(requests[4].contains(r#""leases":[{"accountId":"account-01","leaseGeneration":3}]"#));
+    for request in &requests[5..] {
+        assert!(request.contains(r#""leases":[]"#));
+    }
+    assert_eq!(
+        ["stop:account-01:3", "stop:account-01:3"],
+        driver.take_events().as_slice()
+    );
+}
+
+#[test]
+fn a_broker_connection_that_returns_within_the_lease_keeps_its_runtime() {
+    let provision = "74000000-0000-4000-8000-000000000001";
+    let driver = ScriptedDriver::default();
+    let mut responses = provision_responses(provision, 3);
+    responses.extend([HEARTBEAT_RESPONSE; 4]);
+    let (mut worker, requests) = one_slot_worker(
+        &driver,
+        r#"{"protocolVersion":1,"workerId":"worker-01","sessionGeneration":7,"sessionToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","heartbeatIntervalMs":1000,"leaseTtlMs":1500,"serverTimeMs":1700000000000}"#,
+        responses,
+    );
+
+    worker.poll_and_process().unwrap();
+    driver.take_events();
+    let disconnected = Some("MANAGED_WORKER_RUNTIME_DEGRADED");
+    driver.set(|runtime| runtime.heartbeat_error = disconnected);
+    worker.control_heartbeat().unwrap();
+    driver.set(|runtime| runtime.heartbeat_error = None);
+    worker.control_heartbeat().unwrap();
+    assert!(driver.take_events().is_empty());
+
+    driver.set(|runtime| runtime.heartbeat_error = disconnected);
+    worker.control_heartbeat().unwrap();
+    assert!(driver.take_events().is_empty());
+    thread::sleep(Duration::from_millis(1_600));
+    worker.control_heartbeat().unwrap();
+    assert_eq!(["stop:account-01:3"], driver.take_events().as_slice());
+
+    let requests = requests();
+    assert!(requests[4].contains(r#""leases":[]"#));
+    assert!(requests[5].contains(r#""leaseGeneration":3"#));
+}
+
+#[test]
+fn a_slot_whose_cleanup_failed_is_cleaned_for_the_next_login() {
+    for next_account in ["account-a", "account-b"] {
+        let driver = ScriptedDriver::default();
+        let mut slots = SlotActorRuntimeDriver::new(vec![driver.clone()]).unwrap();
+        slots
+            .provision("account-a", 1, synthetic_credential(), "EURUSD", None)
+            .unwrap();
+        driver.set(|runtime| runtime.failing_stops = 2);
+        assert_eq!(slots.stop("account-a", 1), Err("RUNTIME_CLEANUP_FAILED"));
+        driver.take_events();
+
+        assert_eq!(
+            slots.provision(next_account, 2, synthetic_credential(), "EURUSD", None),
+            Err("RUNTIME_CLEANUP_FAILED")
+        );
+        slots
+            .provision(next_account, 3, synthetic_credential(), "EURUSD", None)
+            .unwrap();
+        assert_eq!(
+            [
+                "stop:account-a:1".to_owned(),
+                "stop:account-a:1".to_owned(),
+                format!("provision:{next_account}:3")
+            ],
+            driver.take_events().as_slice()
+        );
+    }
+}
+
+fn sync_sequence(request: &str) -> i64 {
+    let body = &request[request.find("\r\n\r\n").unwrap() + 4..];
+    serde_json::from_str::<Value>(body).unwrap()["syncSequence"]
+        .as_i64()
+        .unwrap()
+}
+
+#[test]
+fn a_long_history_is_sent_in_pages_and_a_new_login_continues_the_sequence() {
+    let first = "75000000-0000-4000-8000-000000000001";
+    let sync = "75000000-0000-4000-8000-000000000002";
+    let second = "75000000-0000-4000-8000-000000000003";
+    let sync_again = "75000000-0000-4000-8000-000000000004";
+    let day = 24 * 60 * 60 * 1_000_i64;
+    let driver = ScriptedDriver::default();
+    let reconcile = |command_id: &str, lease: u64, posts: usize| {
+        let mut responses = vec![
+            (
+                "200 OK",
+                poll_response(vec![command_in_lease(
+                    WorkerCommandKind::ReconcileAccount,
+                    command_id,
+                    lease,
+                )]),
+            ),
+            ("200 OK", ack_response(command_id, "received")),
+        ];
+        responses.extend(vec![
+            ("200 OK", r#"{"accepted":true,"serverTimeMs":4}"#);
+            posts
+        ]);
+        responses.push(("200 OK", ack_response(command_id, "succeeded")));
+        responses
+    };
+    let mut responses = provision_responses(first, 3);
+    responses.extend(reconcile(sync, 3, 4 + 3 * 2));
+    responses.extend(provision_responses(second, 4));
+    responses.extend(reconcile(sync_again, 4, 4 + 2));
+    let (mut worker, requests) = one_slot_worker(&driver, hello_response(), responses);
+
+    driver.set(|runtime| runtime.history_page_ms = Some(3 * day));
+    worker.poll_and_process().unwrap();
+    worker.poll_and_process().unwrap();
+    assert_eq!(
+        [
+            "provision:account-01:3".to_owned(),
+            format!("history:{}", 3 * day),
+            format!("history:{}", 3 * day),
+            format!("history:{day}"),
+        ],
+        driver.take_events().as_slice()
+    );
+    driver.set(|runtime| runtime.history_page_ms = None);
+    worker.poll_and_process().unwrap();
+    worker.poll_and_process().unwrap();
+
+    let requests = requests();
+    let writes = requests
+        .iter()
+        .filter(|request| {
+            request.starts_with("POST /v1/mt5-vm/workers/snapshots ")
+                || request.starts_with("POST /v1/mt5-vm/workers/history ")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(16, writes.len());
+    let sequences = writes
+        .iter()
+        .map(|request| sync_sequence(request))
+        .collect::<Vec<_>>();
+    // The gateway keeps the last number of an account and refuses any that is not above it.
+    assert!(
+        sequences.windows(2).all(|pair| pair[0] < pair[1]),
+        "{sequences:?}"
+    );
 }

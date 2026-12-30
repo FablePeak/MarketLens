@@ -739,14 +739,17 @@ impl ProcessRuntimeDriver {
         let _ = pair.adapter_stdin.write_all(line.as_bytes());
         let _ = pair.adapter_stdin.write_all(b"\n");
         let _ = pair.adapter_stdin.flush();
-        let _: Value = pair.receive(
-            config,
+        // An adapter that has ended or hangs does not answer. The job ends its processes all the same,
+        // and the caller checks that they are gone.
+        let answer: Result<Value, DriverError> = pair.receive_within(
+            config.graceful_stop_timeout,
             account_id,
             lease_generation,
             MessageKind::AccountRuntimeStatus,
-        )?;
-
-        wait_or_kill(&mut pair.adapter, config.graceful_stop_timeout);
+        );
+        if answer.is_ok() {
+            wait_or_kill(&mut pair.adapter, config.graceful_stop_timeout);
+        }
         Ok(())
     }
 
@@ -1060,8 +1063,15 @@ fn remove_runtime_directory(
         return Ok(());
     }
     assert_no_reparse_below(&config.data_root, &layout.runtime_directory)?;
-    fs::remove_dir_all(&layout.runtime_directory)
-        .map_err(|_| DriverError::new("RUNTIME_CLEANUP_FAILED"))
+    // Windows keeps the directory of a process that has just been ended for a moment.
+    let deadline = Instant::now() + config.graceful_stop_timeout;
+    while fs::remove_dir_all(&layout.runtime_directory).is_err() {
+        if Instant::now() >= deadline {
+            return Err(DriverError::new("RUNTIME_CLEANUP_FAILED"));
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    Ok(())
 }
 
 impl ProcessPair {
@@ -3719,6 +3729,50 @@ for line in sys.stdin:
         drop(guard);
         fs::remove_dir_all(root).expect("remove local process fixture");
     }
+    #[cfg(windows)]
+    #[test]
+    fn a_runtime_whose_adapter_has_ended_is_stopped_at_once() {
+        let (mut config, guard, root) = live_local_process_config_fixture();
+        let adapter = fs::read_to_string(&config.adapter_path).expect("read fake adapter");
+        let ending = adapter.replace(
+            r#"emit("history_sync", {"complete": True})"#,
+            r#"emit("account_runtime_status", {"error_class": "FRAME_TOO_LARGE"}); sys.exit(2)"#,
+        );
+        assert_ne!(adapter, ending);
+        fs::write(&config.adapter_path, &ending).expect("write ending adapter");
+        config.artifact_pins.adapter_sha256 = fixture_sha256(ending.as_bytes());
+        let mut driver = ProcessRuntimeDriver::new(config).expect("valid local process config");
+        let start = |driver: &mut ProcessRuntimeDriver, lease_generation| {
+            crate::managed::ManagedRuntimeDriver::provision(
+                driver,
+                "account-local",
+                lease_generation,
+                CredentialMaterial::new(
+                    "123456".into(),
+                    "synthetic-password".into(),
+                    "Synthetic-Demo".into(),
+                )
+                .expect("synthetic credential"),
+                "EURUSD",
+                None,
+            )
+        };
+        start(&mut driver, 7).expect("start local runtime");
+        assert_eq!(
+            driver.history_sync("account-local", 7, 1_000, 2_000),
+            Err(DriverError::new("ADAPTER_FRAME_TOO_LARGE"))
+        );
+
+        crate::managed::ManagedRuntimeDriver::stop(&mut driver, "account-local", 7)
+            .expect("stop a runtime without its adapter");
+        start(&mut driver, 8).expect("the slot is free for the next login");
+        crate::managed::ManagedRuntimeDriver::stop(&mut driver, "account-local", 8)
+            .expect("stop the next runtime");
+        drop(driver);
+        drop(guard);
+        fs::remove_dir_all(root).expect("remove local process fixture");
+    }
+
     #[cfg(windows)]
     #[test]
     fn process_start_failure_cleans_the_reserved_runtime_assignment() {
