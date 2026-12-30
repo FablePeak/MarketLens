@@ -153,7 +153,7 @@ loaded during workspace bootstrap.
 
 `useChartSeries()` is the candle source for chart renderers and indicators. During Replay it
 returns only bars revealed by the backend session; the browser does not slice full history or own a
-cursor. The normal simulator continues to read live candles and is paused from market feeding while
+cursor. The normal simulator follows the live quotes of its positions' symbols (`positionQuotes`) and is paused from market feeding while
 the isolated Replay ledger is active.
 
 ## Backend And Auth Flow

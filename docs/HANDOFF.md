@@ -2,6 +2,31 @@
 
 Last updated: 2026-12-30.
 
+## Simulator positions follow their own symbol (2026-12-30)
+
+User: a BTCUSDT candle closes a EURUSD paper position; fix. Older than the re-render work below, found there. Page only.
+
+- Cause: the simulator had one price, the last candle of the chart, and judged every position by it. Closing by hand and market orders used it too.
+- Now `advancePositionsAtom` touches the positions of one symbol only. `followPositionQuotes` (`store/positionQuotes.ts`, started by `useTradeRuntime`) subscribes to the
+  symbols of open and pending positions and feeds their live quotes; the chart's candles still add their high and low for its symbol.
+- The Trade workspace takes the chart off the page, so candles stop there: positions used to stand still, now their quotes go on.
+- `latestMark` (orders, closing by hand): live quote, else the chart's candle, else the last quote; none: a toast and no trade. Quotes older than 2 min fill nothing.
+- Tests: `tests/browser/simulatorSymbolSwitch.spec.ts` and four in `simPositions.test.ts`; the browser spec loses the position on the old code.
+
+## Fewer re-renders from simulator positions and the alert store (2026-12-30)
+
+User: would Immer (github.com/immerjs/immer) reduce re-renders? No: the stores share unchanged parts already, and Immer does not decide who
+subscribes. Three places were at fault, fixed without a new dependency. Page only.
+
+- `setTradeMarketAtom` published a new positions array on every candle update, also with no position. It now keeps every position that did not change, and
+  the array when none did.
+- `useAlertStore(selector)` subscribed to the whole store and ran the selector afterwards. It now compares the selector's result; the actions are one constant object.
+  The `useXStore` hooks of the other stores still work the old way, but nothing calls them.
+- Fills were pushed into the array the previous state shared.
+- Tests: `tests/trade/simPositions.test.ts`, `tests/alerts/alertStoreSelector.test.ts` (they fail on the old code). Renders on the real page were not counted.
+- Checked: 1,659 unit tests, types, lint, build, React Compiler report (0 without a cache), 26 browser tests of trade, alerts, tab return and mobile. One of them
+  (`platformUi` "mobile owns navigation") failed once with two shards at the same time and passes alone, three times on this and on the old code. The rest of the browser suite was not run.
+
 ## USDCAD (FXCM) stood at "Loading market data": FXCM is down, and the chart did not say so (2026-12-30)
 
 User: the FXCM chart of USDCAD does not load. Two things, only the second is ours to fix.

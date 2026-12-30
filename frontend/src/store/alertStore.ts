@@ -6,7 +6,8 @@
  * atom; each action is a write atom. A compatibility `useAlertStore` hook
  * and `getAlertState()` for non-React code keep the existing API.
  */
-import { atom, useAtomValue, type Getter } from "jotai";
+import { useSyncExternalStore } from "react";
+import { atom, type Getter } from "jotai";
 import { getDefaultStore } from "jotai";
 import { uid } from "@/utils/id";
 import { localStore } from "@/services/storage";
@@ -1093,43 +1094,52 @@ const alertStateAtom = atom<AlertState>((get) => ({
   editingAlertId: get(editingAlertIdAtom),
 }));
 
-const alertCombinedAtom = atom<AlertStoreInterface>((get) => {
-  const state = get(alertStateAtom);
-  const store = getDefaultStore();
-  return {
-    ...state,
-    createAlert: (input) => store.set(createAlertAtom, input) as Alert,
-    updateAlert: (id, patch) => store.set(updateAlertAtom, id, patch),
-    deleteAlert: (id) => store.set(deleteAlertAtom, id),
-    duplicateAlert: (id) =>
-      store.set(duplicateAlertAtom, id) as Alert | undefined,
-    selectAlert: (id) => store.set(selectAlertAtom, id),
-    editAlert: (id) => store.set(editAlertAtom, id),
-    triggerAlert: (id, triggerPrice, targetPrice, evidence) =>
-      store.set(
-        triggerAlertAtom,
-        id,
-        triggerPrice,
-        undefined,
-        targetPrice,
-        evidence,
-      ) as Promise<BrowserAlertTriggerAttempt<Alert>>,
-    expireAlert: (id, expiredAtMs) =>
-      store.set(expireAlertAtom, id, expiredAtMs) as Alert | undefined,
-    resetAlert: (id) => store.set(resetAlertAtom, id),
-    clearTriggered: () => store.set(clearTriggeredAtom),
-    clearExpired: () => store.set(clearExpiredAtom),
-    clearHistory: () => store.set(clearHistoryAtom),
-    setSettings: (patch) => store.set(setSettingsAtom, patch),
-    hydrate: () => store.set(hydrateAtom),
-    add: (symbol, price, condition?) =>
-      store.set(addAlertAtom, symbol, price, condition) as Alert,
-    remove: (id) => store.set(removeAlertAtom, id),
-    clear: () => store.set(clearAlertsAtom),
-  };
-});
+/** One set of actions for the whole session, so selecting one never changes. */
+const alertActions: AlertActions = {
+  createAlert: (input) => getDefaultStore().set(createAlertAtom, input) as Alert,
+  updateAlert: (id, patch) => getDefaultStore().set(updateAlertAtom, id, patch),
+  deleteAlert: (id) => getDefaultStore().set(deleteAlertAtom, id),
+  duplicateAlert: (id) =>
+    getDefaultStore().set(duplicateAlertAtom, id) as Alert | undefined,
+  selectAlert: (id) => getDefaultStore().set(selectAlertAtom, id),
+  editAlert: (id) => getDefaultStore().set(editAlertAtom, id),
+  triggerAlert: (id, triggerPrice, targetPrice, evidence) =>
+    getDefaultStore().set(
+      triggerAlertAtom,
+      id,
+      triggerPrice,
+      undefined,
+      targetPrice,
+      evidence,
+    ) as Promise<BrowserAlertTriggerAttempt<Alert>>,
+  expireAlert: (id, expiredAtMs) =>
+    getDefaultStore().set(expireAlertAtom, id, expiredAtMs) as Alert | undefined,
+  resetAlert: (id) => getDefaultStore().set(resetAlertAtom, id),
+  clearTriggered: () => getDefaultStore().set(clearTriggeredAtom),
+  clearExpired: () => getDefaultStore().set(clearExpiredAtom),
+  clearHistory: () => getDefaultStore().set(clearHistoryAtom),
+  setSettings: (patch) => getDefaultStore().set(setSettingsAtom, patch),
+  hydrate: () => getDefaultStore().set(hydrateAtom),
+  add: (symbol, price, condition?) =>
+    getDefaultStore().set(addAlertAtom, symbol, price, condition) as Alert,
+  remove: (id) => getDefaultStore().set(removeAlertAtom, id),
+  clear: () => getDefaultStore().set(clearAlertsAtom),
+};
+
+const alertCombinedAtom = atom<AlertStoreInterface>((get) => ({
+  ...get(alertStateAtom),
+  ...alertActions,
+}));
 
 // ── Compatibility hook ───────────────────────────────────────────────────────
+function subscribeAlertStore(listener: () => void) {
+  return getDefaultStore().sub(alertCombinedAtom, listener);
+}
+
+/**
+ * Re-renders only when the selector's result changes (Object.is). Return a
+ * value kept in the store or a primitive: a new object per call would loop.
+ */
 export function useAlertStore(): AlertStoreInterface;
 export function useAlertStore<T>(
   selector: (state: AlertStoreInterface) => T,
@@ -1137,9 +1147,11 @@ export function useAlertStore<T>(
 export function useAlertStore<T>(
   selector?: (state: AlertStoreInterface) => T,
 ): AlertStoreInterface | T {
-  const combined = useAtomValue(alertCombinedAtom);
-  if (!selector) return combined;
-  return selector(combined);
+  const read = () => {
+    const state = getAlertState();
+    return selector ? selector(state) : state;
+  };
+  return useSyncExternalStore(subscribeAlertStore, read, read);
 }
 
 // Static getState() for non-React code.

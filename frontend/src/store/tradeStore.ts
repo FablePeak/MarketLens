@@ -1,8 +1,8 @@
 "use client";
-import { atom, getDefaultStore } from "jotai";
+import { atom, getDefaultStore, type Getter } from "jotai";
 import { useAtomValue } from "jotai";
 import { useMemo } from "react";
-import type { Candle, OrderPrefill, OrderRequest, Position } from "@/types";
+import type { Candle, MarketQuote, OrderPrefill, OrderRequest, Position } from "@/types";
 import {
   checkExit,
   checkPendingTrigger,
@@ -13,7 +13,12 @@ import {
 } from "@/services/tradeEngine";
 import { uid } from "@/utils/id";
 import { addJournalEntryAtom } from "./journalStore";
+import { marketQuoteAtom } from "./marketDataStore";
+import { pushToastAtom } from "./toastStore";
 import { logAtom } from "./uiStore";
+import { isLiveAlertQuote } from "@/services/alertConditions";
+import { normalizeAlertSymbol } from "@/services/alertSymbols";
+import { resolveMarketSymbolId } from "@/services/market-data/symbols";
 import {
   positionToWrite,
   resetSimAccount,
@@ -82,31 +87,93 @@ function syncPosition(accountId: string | undefined, position: Position, immedia
   else pendingRemoteSync.set(key, setTimeout(run, 500));
 }
 
+/** A position saved as `EURUSD` belongs to the broker's `EURUSDm`, as in the chart. */
+function positionMarket(symbol: string): string {
+  return normalizeAlertSymbol(resolveMarketSymbolId(symbol));
+}
+
+/** The price candles are built from: the bid, or the last trade of a feed without one. */
+export function quoteMark(quote: MarketQuote | undefined): number | null {
+  const price = quote?.bid || quote?.last;
+  return price && Number.isFinite(price) && price > 0 ? price : null;
+}
+
+/**
+ * The latest price of a symbol: its live quote, else the chart's candle when it
+ * shows the symbol, else the last quote there was (a closed market). The Trade
+ * workspace takes the chart off the page, so its candle can be an old one.
+ */
+function latestMark(get: Getter, symbol: string): { price: number; time: number } | null {
+  const market = positionMarket(symbol);
+  const quote = get(marketQuoteAtom(market));
+  const price = quoteMark(quote);
+  const quoted = quote && price
+    ? { price, time: Math.floor(quote.timestamp / 1000) }
+    : null;
+  if (quote && quoted && isLiveAlertQuote(quote.timestamp, Date.now())) return quoted;
+  if (get(priceAtom) > 0 && market === positionMarket(get(tradeSymbolAtom))) {
+    return { price: get(priceAtom), time: get(timeAtom) };
+  }
+  return quoted;
+}
+
+function noPriceToast(symbol: string) {
+  return {
+    title: `No price for ${symbol}`,
+    message: "Open its chart and try again.",
+    variant: "warn" as const,
+  };
+}
+
+/** Symbols with an open or pending position, as one sorted key. */
+export const livePositionSymbolsAtom = atom((get) => {
+  const symbols = get(positionsAtom)
+    .filter((position) => position.status === "open" || position.status === "pending")
+    .map((position) => position.symbol);
+  return [...new Set(symbols)].sort().join(",");
+});
+
 // ── Write atoms (actions) ────────────────────────────────────────────────────
 
-/** Feed the latest candle: refresh marks and process pending/exit triggers. */
+/** Feed the latest candle of the chart: its price is the mark for new orders. */
 export const setTradeMarketAtom = atom(
+  null,
+  (_get, set, payload: { symbol: string; candle: Candle }) => {
+    set(tradeSymbolAtom, payload.symbol);
+    set(priceAtom, payload.candle.close);
+    set(timeAtom, payload.candle.time);
+    set(advancePositionsAtom, payload);
+  },
+);
+
+/** Refresh the marks of one symbol's positions and process their pending/exit triggers. */
+export const advancePositionsAtom = atom(
   null,
   (get, set, payload: { symbol: string; candle: Candle }) => {
     const { symbol, candle } = payload;
     const price = candle.close;
 
-    const positions = get(positionsAtom).map((p) => ({ ...p }));
+    const market = positionMarket(symbol);
+    const isOwn = (position: Position) => positionMarket(position.symbol) === market;
+    const current = get(positionsAtom);
     const justClosed: Position[] = [];
     let equityDelta = 0;
 
-    for (const p of positions) {
+    const next = current.map((position) => {
+      let p = position;
+      if ((p.status !== "open" && p.status !== "pending") || !isOwn(p)) return p;
       if (p.status === "pending") {
         const trig = checkPendingTrigger(p, candle);
         if (trig?.type === "fill") {
-          p.status = "open";
-          p.openTime = candle.time;
-          p.fills.push({
-            time: candle.time,
-            price: trig.price,
-            quantity: p.quantity,
-            kind: "open",
-          });
+          p = {
+            ...p,
+            status: "open",
+            openTime: candle.time,
+            fills: [
+              ...p.fills,
+              { time: candle.time, price: trig.price, quantity: p.quantity, kind: "open" },
+            ],
+          };
           getDefaultStore().set(
             logAtom,
             "info",
@@ -114,43 +181,47 @@ export const setTradeMarketAtom = atom(
           );
         }
       }
-      if (p.status === "open") {
-        const exit = checkExit(p, candle);
-        if (exit) {
-          const pnl = realizedFor(p, exit.price, p.remaining);
-          p.realizedPnl += pnl;
-          equityDelta += pnl;
-          p.fills.push({
-            time: candle.time,
-            price: exit.price,
-            quantity: -p.remaining,
-            kind: "close",
-          });
-          p.remaining = 0;
-          p.status = "closed";
-          p.closeTime = candle.time;
-          p.unrealizedPnl = 0;
-          justClosed.push(p);
-          getDefaultStore().set(
-            logAtom,
-            exit.type === "target" ? "info" : "warn",
-            `${p.symbol} ${exit.type} hit @ ${exit.price} (${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)})`,
-          );
-        } else {
-          p.unrealizedPnl = unrealized(p, price);
-        }
+      if (p.status !== "open") return p;
+
+      const exit = checkExit(p, candle);
+      if (!exit) {
+        const unrealizedPnl = unrealized(p, price);
+        return unrealizedPnl === p.unrealizedPnl ? p : { ...p, unrealizedPnl };
       }
-    }
+      const pnl = realizedFor(p, exit.price, p.remaining);
+      equityDelta += pnl;
+      const closed: Position = {
+        ...p,
+        status: "closed",
+        // A candle carries the time its bar opened, which can be before the entry.
+        closeTime: Math.max(candle.time, p.openTime),
+        realizedPnl: p.realizedPnl + pnl,
+        unrealizedPnl: 0,
+        remaining: 0,
+        fills: [
+          ...p.fills,
+          { time: candle.time, price: exit.price, quantity: -p.remaining, kind: "close" },
+        ],
+      };
+      justClosed.push(closed);
+      getDefaultStore().set(
+        logAtom,
+        exit.type === "target" ? "info" : "warn",
+        `${p.symbol} ${exit.type} hit @ ${exit.price} (${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)})`,
+      );
+      return closed;
+    });
+    // This runs on every candle update: a new array for the same positions
+    // would re-render every reader of positionsAtom, also without a trade.
+    const positions = next.some((p, index) => p !== current[index]) ? next : current;
 
     justClosed.forEach((p) => journalize(p));
 
-    set(tradeSymbolAtom, symbol);
-    set(priceAtom, price);
-    set(timeAtom, candle.time);
     set(positionsAtom, positions);
     set(equityAtom, get(equityAtom) + equityDelta);
     const accountId = get(activeSimAccountAtom)?.id;
     for (const position of positions) {
+      if (!isOwn(position)) continue;
       if (position.status === "open" || position.status === "pending" || justClosed.includes(position)) {
         syncPosition(accountId, position, position.status === "closed");
       }
@@ -159,18 +230,23 @@ export const setTradeMarketAtom = atom(
 );
 
 export const placeOrderAtom = atom(null, (get, set, order: OrderRequest) => {
-  const price = get(priceAtom);
-  const time = get(timeAtom);
+  const symbol = order.symbol || get(tradeSymbolAtom);
+  // The chart may still hold the candle of the symbol shown before.
+  const mark = latestMark(get, symbol);
+  const price = mark?.price ?? 0;
+  const time = mark?.time ?? get(timeAtom);
   const equity = get(equityAtom);
-  const symbol = get(tradeSymbolAtom);
   const entryPrice = order.price ?? price;
-  if (!entryPrice) return;
   const risk = computeRisk(order, price, equity);
   const isMarket = order.type === "market";
+  if (isMarket ? !mark : !entryPrice) {
+    set(pushToastAtom, noPriceToast(symbol));
+    return;
+  }
 
   const pos: Position = {
     id: uid("pos"),
-    symbol: order.symbol || symbol,
+    symbol,
     side: order.side,
     type: order.type,
     status: isMarket ? "open" : "pending",
@@ -203,11 +279,16 @@ export const closePositionAtom = atom(
   null,
   (get, set, payload: { id: string; fraction?: number }) => {
     const { id, fraction = 1 } = payload;
-    const price = get(priceAtom);
-    const time = get(timeAtom);
-    const positions = get(positionsAtom).map((p) => ({ ...p }));
-    const p = positions.find((x) => x.id === id);
-    if (!p || p.status !== "open") return;
+    const current = get(positionsAtom);
+    const open = current.find((x) => x.id === id);
+    if (!open || open.status !== "open") return;
+    const mark = latestMark(get, open.symbol);
+    if (!mark) {
+      set(pushToastAtom, noPriceToast(open.symbol));
+      return;
+    }
+    const { price, time } = mark;
+    const p: Position = { ...open, fills: [...open.fills] };
 
     const qty = Math.min(p.remaining, p.remaining * fraction);
     const pnl = realizedFor(p, price, qty);
@@ -220,19 +301,18 @@ export const closePositionAtom = atom(
       kind: p.remaining > 1e-9 ? "partial" : "close",
     });
 
-    let equityDelta = pnl;
     if (p.remaining <= 1e-9) {
       p.remaining = 0;
       p.status = "closed";
-      p.closeTime = time;
+      p.closeTime = Math.max(time, p.openTime);
       p.unrealizedPnl = 0;
       journalize(p);
     } else {
       p.unrealizedPnl = unrealized(p, price);
     }
 
-    set(positionsAtom, positions);
-    set(equityAtom, get(equityAtom) + equityDelta);
+    set(positionsAtom, current.map((x) => (x.id === id ? p : x)));
+    set(equityAtom, get(equityAtom) + pnl);
     syncPosition(get(activeSimAccountAtom)?.id, p, true);
     getDefaultStore().set(
       logAtom,

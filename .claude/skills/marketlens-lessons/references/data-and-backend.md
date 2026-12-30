@@ -1,5 +1,13 @@
 # Market data, WebSocket, MT5 and backend
 
+### Judge a position by the price of its own symbol, not by the chart's last candle
+- Symptom: a pick of BTCUSDT closed a EURUSD paper position at its target; in the Trade workspace P/L stood still.
+- Cause: `setTradeMarketAtom` ran every position against the candle of `chartStore.candlesAtom`, which belongs to the symbol on screen and is only written while
+  `ChartArea` is mounted (the Trade workspace unmounts it).
+- Do: whatever outlives the chart (positions, alerts) subscribes to its own symbols (`followPositionQuotes`, `useAlertEngine`), compares resolved ids
+  (`resolveMarketSymbolId`) and ignores quotes that are not live (`isLiveAlertQuote`). Use the bid, as candles do (`quoteMark`).
+- Where: `store/tradeStore.ts`, `store/positionQuotes.ts`, `tests/browser/simulatorSymbolSwitch.spec.ts`. Added: 2026-12-30.
+
 ### Test saved state by opening a second page, not by looking at the first
 - Symptom: a layout saved with "Save as" looked right until sign-out or F5, then the chart had no
   indicators, on every device.

@@ -149,6 +149,15 @@ skips the rest. Check both after a change:
 - Do: build the list in a hook (`usePickerSections`): what a hook returns is frozen, and the elements made from it stay the same.
 - Where: `toolbar/EmojiPickerPopover.tsx`. Added: 2026-12-23.
 
+### A store hook must compare the selector's result, and a write that changes nothing must keep the reference
+- Symptom: `RightSidebar` (alert count) rendered on every alert selection; `TradeLevels` and the trade panel on every candle update without a position.
+- Cause: `useAlertStore` did `selector(useAtomValue(combinedAtom))`: the component subscribes to everything. `setTradeMarketAtom` wrote
+  `positions.map((p) => ({ ...p }))`, a new array each time, and Jotai compares with `Object.is`. The compiler helps with neither, nor would Immer with the first.
+- Do: read one atom (`useAtomValue(alertsAtom)`), or `useSyncExternalStore` with the selector inside the snapshot; the selector returns a stored value or a
+  primitive. In a write that runs per tick return the same item when nothing changed, and the same array when no item did. Copy nested arrays (`fills`) before adding.
+- Render counts in Node without a DOM library: `createRoot` on a stub container with components that return null (`alertStoreSelector.test.ts`).
+- Where: `store/alertStore.ts`, `store/tradeStore.ts`, `tests/trade/simPositions.test.ts`. Added: 2026-12-30.
+
 ### Patterns the compiler cannot lower (it skips the whole component)
 - `try { } finally { }`, `throw` inside `try`, and `?.` / `&&` / `||` / `??` / ternaries inside
   `try`: move the body to a module function or use `withFinally` (`utils/async.ts`); compute

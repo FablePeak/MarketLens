@@ -2,13 +2,17 @@
 import { useEffect } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { candlesAtom, symbolAtom } from "@/store/chartStore";
-import { setTradeMarketAtom } from "@/store/tradeStore";
+import { livePositionSymbolsAtom, setTradeMarketAtom } from "@/store/tradeStore";
+import { followPositionQuotes } from "@/store/positionQuotes";
+import { useMarketSymbols } from "@/store/marketSymbolStore";
+import { resolveAlertSymbol } from "@/services/alertSymbols";
 import { useReplayClientProjection } from "@/store/replayClientStore";
 
 /**
  * Feeds only the normal live/simulator market loop. Backend-enabled replay is
  * deliberately excluded so its account and fills can never leak into the
- * normal simulator ledger.
+ * normal simulator ledger. Every position follows the quotes of its own
+ * symbol; the chart's candles add their highs and lows to those of its symbol.
  */
 export function useTradeRuntime() {
   const candles = useAtomValue(candlesAtom);
@@ -21,4 +25,17 @@ export function useTradeRuntime() {
     const last = candles[candles.length - 1];
     if (last) setMarket({ symbol, candle: last });
   }, [candles, replay.snapshot, symbol, setMarket]);
+
+  const catalog = useMarketSymbols();
+  const positionSymbols = useAtomValue(livePositionSymbolsAtom);
+  const replaying = Boolean(replay.snapshot);
+  useEffect(() => {
+    if (replaying || !positionSymbols) return;
+    const symbols = new Set<string>();
+    for (const saved of positionSymbols.split(",")) {
+      const resolved = resolveAlertSymbol(saved, catalog);
+      if (resolved) symbols.add(resolved);
+    }
+    return followPositionQuotes([...symbols]);
+  }, [catalog, positionSymbols, replaying]);
 }

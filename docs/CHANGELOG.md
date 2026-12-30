@@ -4,6 +4,21 @@ All notable changes to the MarketLens. Dates are UTC.
 
 ## [Unreleased]
 
+### Fix - Simulator positions follow the price of their own symbol (2026-12-30)
+
+- A switch of the chart to another symbol no longer fills, stops out or closes paper positions, nor changes their P/L to the other symbol's price.
+- Open and pending positions follow the live quotes of their symbol, also when the chart shows another one or the Trade workspace covers it.
+- Orders and closing by hand take the live price of the position's symbol; without any price nothing happens and a message says so.
+- Files Modified: `store/{tradeStore,positionQuotes (new)}.ts`, `hooks/useTradeRuntime.ts`, `tests/trade/simPositions.test.ts`,
+  `tests/browser/{simulatorSymbolSwitch.spec (new),livingMarket}.ts`.
+
+### Fix - Candle updates and alert selection no longer re-render components that show nothing new (2026-12-30)
+
+- Simulator positions keep their array and objects when a candle changes none of them; before, every candle update re-rendered all their readers.
+- A component that reads one value of the alert store re-renders when that value changes, not on every change of the store.
+- Fills are added to a copy: earlier states of a position no longer change afterwards.
+- Files Modified: `store/{tradeStore,alertStore}.ts`, `tests/trade/simPositions.test.ts`, `tests/alerts/alertStoreSelector.test.ts`.
+
 ### Fix - A chart whose feed is down shows its last bars instead of "Loading market data" for ever (2026-12-30)
 
 - When the feed cannot bring the current bar, the chart shows the bars the server has with "No live data, retrying" in its legend, and goes on by itself when the feed is back.
