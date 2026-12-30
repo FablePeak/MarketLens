@@ -88,7 +88,7 @@ func TestListAccountsAddsManagedConnectorOnlyAfterBackendCapabilityIsEnabled(t *
 		w.Header().Set("Content-Type", "application/json")
 		if request.URL.Path == "/v1/admin/mt5-vm/accounts" {
 			managedCalls++
-			_, _ = w.Write([]byte(`[{"accountId":"mt5vm-account","label":"Managed demo","server":"Broker-Demo","maskedLoginSuffix":"5678","persistence":"managed","connectionStatus":"ready","connectionRevision":4,"updatedAtMs":123}]`))
+			_, _ = w.Write([]byte(`[{"accountId":"mt5vm-account","label":"Managed demo","server":"Broker-Demo","maskedLoginSuffix":"5678","persistence":"managed","connectionStatus":"ready","connectionRevision":4,"updatedAtMs":123},{"accountId":"mt5vm-refused","label":"Refused demo","server":"Broker-Demo","persistence":"managed","connectionStatus":"degraded","connectionRevision":5,"updatedAtMs":124,"lastErrorCode":"MT5_LOGIN_FAILED"}]`))
 			return
 		}
 		_, _ = w.Write([]byte(`[]`))
@@ -105,11 +105,14 @@ func TestListAccountsAddsManagedConnectorOnlyAfterBackendCapabilityIsEnabled(t *
 	}
 	client.EnableMT5Connector()
 	accounts, err = client.ListAccounts(t.Context(), owner)
-	if err != nil || len(accounts) != 1 || managedCalls != 1 {
+	if err != nil || len(accounts) != 2 || managedCalls != 1 {
 		t.Fatalf("enabled accounts=%v calls=%d err=%v", accounts, managedCalls, err)
 	}
 	if accounts[0].ExternalAccountRef != "••••5678" || !accounts[0].TradeAllowed || accounts[0].ConnectorKind != "windows_vm" {
 		t.Fatalf("unexpected managed projection: %+v", accounts[0])
+	}
+	if accounts[0].LastErrorCode != "" || accounts[1].LastErrorCode != "MT5_LOGIN_FAILED" || accounts[1].TradeAllowed {
+		t.Fatalf("unexpected login error: %+v", accounts)
 	}
 }
 

@@ -532,6 +532,9 @@ Scheduled Task "MarketLens MT5 Worker" -> launcher -> mt5-vm-agent --managed-wor
 ```
 
 - One slot, so one managed account at a time; Demo accounts only.
+- Before each login the worker copies the best `servers.dat` (broker addresses, no accounts) of the MT5s on the host to the slot. During a login a second thread renews the leases.
+- A failed login is stored as `last_error_code`, goes to `worker.log` and to the web as `lastErrorCode`. `MT5_LOGIN_FAILED` and `MT5_DEMO_ACCOUNT_REQUIRED` wait for the user;
+  any other failure is tried again. A disconnect without an active lease is finished by the gateway's sweep.
 - `tools/Setup-ManagedMT5.ps1` prepares a host once; `tools/Install-ProductionManagedWorker.ps1`, called by the runner on every build,
   installs or adopts the worker. Operations: `docs/MT5_BAREMETAL_MANAGED_EA_RUNBOOK.md`.
 - The worker pins the files it ships. `servers.dat`, which MT5 rewrites, is not pinned; a changed `terminal64.exe` must carry MetaQuotes' signature.

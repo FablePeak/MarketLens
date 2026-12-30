@@ -34,6 +34,9 @@ program with them and names what is missing; `.\build-production.ps1 -InstallCom
 On the web: Trade, Add, "Connect through the backend", then login, master password and exact server name of a Demo account. The password goes from the
 browser to the backend and into Windows Credential Manager; it is in no file, no database and no log. One slot means one managed account at a time.
 
+MT5 can only reach servers in its own list. The worker copies the best list of the MT5s on this host before every login. When the web says that MT5 got no answer
+although the server name is right, log in to that server once in the market-data MT5 (File, Login to Trade Account), then connect again on the web.
+
 ## Every deploy
 
 `run-backend-production.ps1` calls the installer on each build. An install that is current is adopted, a changed worker, adapter or EA is installed again.
@@ -49,6 +52,9 @@ wants a newer build, update the market-data MT5 and run the setup again; it copi
 | `Get-ScheduledTask 'MarketLens MT5 Worker'` | Whether the task is `Running` |
 | `%APPDATA%\MetaQuotes\Terminal\<id>\logs` and `MQL5\Logs` | MT5's own journal and the EA. `<id>` is the MD5 of the upper-case install path |
 
+- `managed MT5 worker: ProvisionAccount failed: <code>` in `worker.log` says why a login failed; the web shows the same reason in the account's row.
+- `MT5_LOGIN_FAILED`: the broker refused login, password or server. It is not tried again until the credentials are changed on the web.
+- `MT5_IPC_TIMEOUT`: the server name is wrong or missing in MT5's list, see "Connect an account".
 - `RUNTIME_PATH_ESCAPED`: a folder of the slot really lies somewhere else (link, or an app that redirects `%APPDATA%`).
 - `EA_BOOTSTRAP_PIPE_*`: the EA did not fetch its pairing token. It needs EA 1.27 or newer.
 - WebRequest error 4014 in the EA's log: run the setup again.

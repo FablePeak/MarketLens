@@ -1142,6 +1142,126 @@ fn reconcile_posts_all_six_families_before_stop_releases_runtime() {
     assert!(requests[13].contains(r#""ack":"succeeded""#));
 }
 
+/// Logs in as slowly as MT5 does.
+struct SlowLoginDriver(FakeDriver);
+
+impl ManagedRuntimeDriver for SlowLoginDriver {
+    fn provision(
+        &mut self,
+        account_id: &str,
+        lease_generation: u64,
+        credential: CredentialMaterial,
+        probe_symbol: &str,
+        ea_bootstrap: Option<EaBootstrapMaterial>,
+    ) -> Result<(), &'static str> {
+        thread::sleep(Duration::from_millis(1_500));
+        self.0.provision(
+            account_id,
+            lease_generation,
+            credential,
+            probe_symbol,
+            ea_bootstrap,
+        )
+    }
+
+    fn heartbeat(&mut self, account_id: &str, lease_generation: u64) -> Result<(), &'static str> {
+        self.0.heartbeat(account_id, lease_generation)
+    }
+
+    fn stop(&mut self, account_id: &str, lease_generation: u64) -> Result<(), &'static str> {
+        self.0.stop(account_id, lease_generation)
+    }
+
+    fn snapshot_sync(
+        &mut self,
+        account_id: &str,
+        lease_generation: u64,
+        symbols: &[String],
+    ) -> Result<Value, &'static str> {
+        self.0.snapshot_sync(account_id, lease_generation, symbols)
+    }
+
+    fn history_sync(
+        &mut self,
+        account_id: &str,
+        lease_generation: u64,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<Value, &'static str> {
+        self.0
+            .history_sync(account_id, lease_generation, from_ms, to_ms)
+    }
+}
+
+#[test]
+fn a_host_with_one_slot_keeps_its_lease_during_a_login_and_then_synchronizes() {
+    let provision = "11111111-1111-4111-8111-111111111111";
+    let reconcile = "33333333-3333-4333-8333-333333333333";
+    let accepted = r#"{"accepted":true,"serverTimeMs":4}"#;
+    let mut responses = vec![
+        (
+            "200 OK",
+            r#"{"protocolVersion":1,"workerId":"worker-01","sessionGeneration":7,"sessionToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","heartbeatIntervalMs":1000,"leaseTtlMs":45000,"serverTimeMs":1700000000000}"#,
+        ),
+        (
+            "200 OK",
+            poll_response(vec![command(
+                WorkerCommandKind::ProvisionAccount,
+                provision,
+                r#"{"connectionRevision":1}"#,
+                Some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"),
+            )]),
+        ),
+        ("200 OK", ack_response(provision, "received")),
+        (
+            "200 OK",
+            r#"{"login":"12345678","password":"one-use-password","server":"Broker-Demo"}"#,
+        ),
+        (
+            "200 OK",
+            r#"{"ok":true,"serverTimeMs":2,"nextHeartbeatInMs":15000,"leaseTtlMs":45000}"#,
+        ),
+        ("200 OK", ack_response(provision, "succeeded")),
+        (
+            "200 OK",
+            poll_response(vec![command(
+                WorkerCommandKind::ReconcileAccount,
+                reconcile,
+                "{}",
+                None,
+            )]),
+        ),
+        ("200 OK", ack_response(reconcile, "received")),
+    ];
+    responses.extend([("200 OK", accepted); 6]);
+    responses.push(("200 OK", ack_response(reconcile, "succeeded")));
+    let (base_url, captured, server) = serve_scripted(responses);
+    let client = managed_client(&base_url);
+    let session = client.hello(&hello_request()).unwrap();
+    let mut worker = ManagedWorker::new(
+        client,
+        session,
+        SlotActorRuntimeDriver::new(vec![SlowLoginDriver(FakeDriver::default())])
+            .expect("one actor"),
+        "EURUSD".into(),
+        vec!["EURUSD".into()],
+        7 * 24 * 60 * 60 * 1_000,
+    )
+    .unwrap();
+
+    worker.poll_and_process().expect("log in");
+    worker.poll_and_process().expect("synchronize");
+
+    let requests: Vec<String> = (0..15)
+        .map(|_| captured.recv_timeout(Duration::from_secs(5)).unwrap())
+        .collect();
+    server.join().unwrap();
+    assert!(requests[4].starts_with("POST /v1/mt5-vm/workers/heartbeat "));
+    assert!(requests[4].contains(r#""leases":[{"accountId":"account-01","leaseGeneration":3}]"#));
+    assert!(requests[5].contains(r#""ack":"succeeded""#));
+    assert!(requests[14].contains(r#""ack":"succeeded""#));
+}
+
 fn leaked_json_response(value: Value) -> &'static str {
     Box::leak(
         serde_json::to_string(&value)

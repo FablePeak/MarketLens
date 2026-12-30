@@ -39,6 +39,8 @@ export interface ExecutionAccountSummary {
   eaVersion?: string;
   requiredEaVersion?: string;
   statusReason?: "ea_update_required" | "broker_trading_disabled";
+  /** Why the last login of a managed MT5 account did not work. */
+  lastErrorCode?: string;
   connectorKind?: "ea" | "windows_vm";
   connectionRevision?: number;
   persistence?: "session" | "managed";

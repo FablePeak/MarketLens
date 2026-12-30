@@ -19,7 +19,8 @@ class MT5Stub:
     ACCOUNT_TRADE_MODE_CONTEST = 1
     ACCOUNT_TRADE_MODE_REAL = 2
 
-    def __init__(self, *, observed_terminal_path: str | None = None) -> None:
+    def __init__(self, *, observed_terminal_path: str | None = None, symbol: str = "EURUSD") -> None:
+        self.symbol = symbol
         self.shutdown_calls = 0
         self.observed_terminal_path = observed_terminal_path
 
@@ -60,7 +61,7 @@ class MT5Stub:
     def terminal_info(self):
         return SimpleNamespace(
             connected=True,
-            path=self.observed_terminal_path or self.initialize_args[0],
+            path=self.observed_terminal_path or getattr(self, "initialize_args", [None])[0],
         )
 
     def positions_get(self):
@@ -75,14 +76,17 @@ class MT5Stub:
     def history_deals_get(self, _start, _end):
         return ()
 
+    def symbols_total(self) -> int:
+        return len(self.symbols_get())
+
     def symbols_get(self):
-        return (SimpleNamespace(name="EURUSD", visible=True),)
+        return (SimpleNamespace(name=self.symbol, visible=True),)
 
     def symbol_info_tick(self, symbol: str):
-        return SimpleNamespace(bid=1.0, ask=1.1) if symbol == "EURUSD" else None
+        return SimpleNamespace(bid=1.0, ask=1.1) if symbol == self.symbol else None
 
     def symbol_info(self, symbol: str):
-        if symbol != "EURUSD":
+        if symbol != self.symbol:
             return None
         return SimpleNamespace(
             digits=5,
@@ -110,6 +114,9 @@ class MT5Stub:
 
 class Phase1AdapterTests(unittest.TestCase):
     def setUp(self) -> None:
+        poll = mock.patch.object(phase1_adapter, "SYMBOL_LIST_POLL_SECONDS", 0)
+        poll.start()
+        self.addCleanup(poll.stop)
         self.temp_dir = tempfile.TemporaryDirectory()
         self.bootstrap = {
             "protocol_version": 1,
@@ -208,6 +215,7 @@ class Phase1AdapterTests(unittest.TestCase):
             ),
             ((-10003, "internal IPC initialization fail"), "MT5_IPC_INITIALIZE_FAILED"),
             ((-10005, "internal timeout"), "MT5_IPC_TIMEOUT"),
+            ((-6, "Terminal: Authorization failed"), "MT5_LOGIN_FAILED"),
         )
         for last_error, expected in cases:
             with self.subTest(expected=expected):
@@ -216,6 +224,120 @@ class Phase1AdapterTests(unittest.TestCase):
                 stub.last_error = mock.Mock(return_value=last_error)
                 with self.assertRaisesRegex(RuntimeError, f"^{expected}$"):
                     phase1_adapter.initialize_and_snapshot(stub, cfg)
+
+    def _managed_config(self) -> tuple[dict, Path]:
+        charts = Path(self.temp_dir.name).resolve() / "MQL5" / "Profiles" / "Charts"
+        chart = charts / "MarketLens-slot-01" / "chart01.chr"
+        chart.parent.mkdir(parents=True)
+        chart.write_bytes(b"<chart>\r\nid=1\r\nsymbol=EURUSD\r\n<expert>\r\nname=symbol=kept\r\n</expert>\r\n</chart>\r\n")
+        managed = dict(
+            self.bootstrap, terminal_profile="MarketLens-slot-01", terminal_chart_path=str(chart)
+        )
+        return phase1_adapter.validate_bootstrap(managed), chart
+
+    def _log_in_with(self, stub: MT5Stub, cfg: dict) -> tuple[dict, list[str]]:
+        """Logs in with a stand-in for MT5's processes; returns what happened to them, in order."""
+        events: list[str] = []
+        pipes = {"MT5.Terminal.MARKET-DATA"}
+
+        def start(_cfg):
+            events.append("start")
+            process = mock.Mock(pid=len(events))
+            process.poll.return_value = None
+            pipes.add("MT5.Terminal.SLOT")
+            return process
+
+        def close(_process):
+            events.append("close")
+            pipes.discard("MT5.Terminal.SLOT")
+
+        initialize = stub.initialize
+
+        def initialize_running(*args, **kwargs):
+            self.assertIn("MT5.Terminal.SLOT", pipes, "MT5 cannot be called yet")
+            events.append("log in")
+            return initialize(*args, **kwargs)
+
+        stub.initialize = initialize_running
+        with (
+            mock.patch.object(phase1_adapter, "launch_terminal_profile", side_effect=start),
+            mock.patch.object(phase1_adapter, "_close_terminal", side_effect=close),
+            mock.patch.object(phase1_adapter, "_terminal_pipes", side_effect=lambda: set(pipes)),
+        ):
+            return phase1_adapter.initialize_and_snapshot(stub, cfg), events
+
+    def test_the_login_waits_until_the_started_terminal_can_be_called(self) -> None:
+        cfg, _chart = self._managed_config()
+        process = mock.Mock()
+        process.poll.return_value = None
+        other = {"MT5.Terminal.MARKET-DATA"}
+        seen = mock.Mock(side_effect=[other, other, other, other | {"MT5.Terminal.SLOT"}])
+        with (
+            mock.patch.object(phase1_adapter, "launch_terminal_profile", return_value=process),
+            mock.patch.object(phase1_adapter, "_terminal_pipes", seen),
+            mock.patch.object(phase1_adapter.time, "sleep"),
+        ):
+            self.assertIs(process, phase1_adapter._start_terminal(cfg))
+        self.assertEqual(4, seen.call_count)
+
+    def test_a_broker_with_plain_names_needs_one_start(self) -> None:
+        cfg, chart = self._managed_config()
+        before = chart.read_bytes()
+        result, events = self._log_in_with(MT5Stub(), cfg)
+        self.assertEqual(["start", "log in"], events)
+        self.assertEqual("EURUSD", result["symbol_specification"]["symbol"])
+        self.assertEqual(before, chart.read_bytes())
+
+    def test_the_ea_starts_again_on_the_name_the_broker_gives_the_symbol(self) -> None:
+        cfg, chart = self._managed_config()
+        chart.with_name("chart02.chr").write_text("opened by MT5")
+        update = Path(self.temp_dir.name) / "liveupdate" / "mt5.exe"
+        update.parent.mkdir()
+        update.write_text("downloaded meanwhile")
+
+        result, events = self._log_in_with(MT5Stub(symbol="EURUSDm"), cfg)
+
+        self.assertEqual(["start", "log in", "close", "start", "log in"], events)
+        self.assertEqual("EURUSDm", result["symbol_specification"]["symbol"])
+        self.assertEqual([chart], list(chart.parent.glob("*.chr")))
+        self.assertIn(b"\r\nsymbol=EURUSDm\r\n<expert>\r\nname=symbol=kept\r\n", chart.read_bytes())
+        self.assertFalse(update.parent.exists())
+
+    def test_the_brokers_name_of_a_symbol_is_found(self) -> None:
+        def symbol(name: str, *, trade_mode: int = 4, visible: bool = False):
+            return SimpleNamespace(name=name, trade_mode=trade_mode, visible=visible)
+
+        cases = (
+            (("GBPUSD", "EURUSD", "EURUSD.pro"), "EURUSD"),
+            (("EURUSDm", "XEURUSD"), "EURUSDm"),
+            (("EURUSD.long", "EURUSD.c"), "EURUSD.c"),
+            (("FX.EURUSD",), "FX.EURUSD"),
+        )
+        for names, expected in cases:
+            with self.subTest(names=names):
+                symbols = tuple(symbol(name) for name in names)
+                self.assertEqual(expected, phase1_adapter._broker_symbol(MT5Stub(), symbols, "EURUSD"))
+        closed = (symbol("EURUSD", trade_mode=0), symbol("EURUSD.r"))
+        self.assertEqual("EURUSD.r", phase1_adapter._broker_symbol(MT5Stub(), closed, "EURUSD"))
+        crypto = (symbol("ETHUSD"), symbol("BTCUSD", visible=True))
+        self.assertEqual(
+            "BTCUSD", phase1_adapter._broker_symbol(MT5Stub(symbol="BTCUSD"), crypto, "EURUSD")
+        )
+
+    def test_the_symbol_list_is_read_when_it_has_arrived(self) -> None:
+        stub = MT5Stub()
+        stub.symbols_total = mock.Mock(side_effect=[0, 40, 900, 900, 900])
+        self.assertEqual(1, len(phase1_adapter._broker_symbols(stub)))
+        self.assertEqual(5, stub.symbols_total.call_count)
+
+    def test_the_chart_path_must_be_the_chart_of_the_profile(self) -> None:
+        _cfg, chart = self._managed_config()
+        managed = dict(self.bootstrap, terminal_profile="MarketLens-slot-01")
+        for path in (str(chart.with_name("other.chr")), "chart01.chr", str(chart.parents[1] / "chart01.chr")):
+            with self.subTest(path=path), self.assertRaises(phase1_adapter.AdapterInputError):
+                phase1_adapter.validate_bootstrap(dict(managed, terminal_chart_path=path))
+        with self.assertRaises(phase1_adapter.AdapterInputError):
+            phase1_adapter.validate_bootstrap(dict(self.bootstrap, terminal_chart_path=str(chart)))
 
     def test_authenticated_command_rejects_tamper_replay_and_expiry(self) -> None:
         cfg = phase1_adapter.validate_bootstrap(dict(self.bootstrap))

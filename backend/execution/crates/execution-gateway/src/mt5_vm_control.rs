@@ -1207,6 +1207,12 @@ async fn worker_ack(
     }))
 }
 
+/// The broker's answer to these is the same every time, and a broker may lock an account after repeated
+/// wrong passwords. Any other failed login starts again by itself once its lease has ended.
+fn login_needs_its_owner(error_code: &str) -> bool {
+    matches!(error_code, "MT5_LOGIN_FAILED" | "MT5_DEMO_ACCOUNT_REQUIRED")
+}
+
 async fn apply_terminal_ack(
     transaction: &mut sqlx_core::transaction::Transaction<'_, Postgres>,
     user_id: Uuid,
@@ -1216,11 +1222,33 @@ async fn apply_terminal_ack(
     _result: Option<&Value>,
 ) -> Result<(), ApiError> {
     if target_status == "failed" {
+        let refused = command_kind == "provision_account"
+            && request
+                .error_code
+                .as_deref()
+                .is_some_and(login_needs_its_owner);
+        if refused {
+            sqlx_core::query::query(
+                r#"
+                UPDATE execution_mt5_vm_account_leases
+                SET status = 'released', released_at = now(), release_reason = 'LOGIN_REFUSED'
+                WHERE account_id = $1 AND worker_id = $2 AND generation = $3
+                  AND status = 'active'
+                "#,
+            )
+            .bind(&request.account_id)
+            .bind(&request.worker_id)
+            .bind(request.lease_generation as i64)
+            .execute(&mut **transaction)
+            .await
+            .map_err(|error| ApiError::database("release refused account lease", error))?;
+        }
         sqlx_core::query::query(
             r#"
             UPDATE execution_mt5_vm_accounts
             SET connection_status = 'degraded', connection_revision = connection_revision + 1,
-                last_error_code = $4
+                last_error_code = $4,
+                worker_id = CASE WHEN $6 THEN NULL ELSE worker_id END
             WHERE user_id = $1 AND account_id = $2
               AND worker_id = $3 AND lease_generation = $5
               AND disconnect_requested_revision IS NULL
@@ -1231,6 +1259,7 @@ async fn apply_terminal_ack(
         .bind(&request.worker_id)
         .bind(request.error_code.as_deref())
         .bind(request.lease_generation as i64)
+        .bind(refused)
         .execute(&mut **transaction)
         .await
         .map_err(|error| ApiError::database("degrade failed MT5 VM account", error))?;
@@ -1728,7 +1757,11 @@ async fn expire_stale_state(database: &PgPool) -> Result<(), ApiError> {
             END,
             worker_id = NULL,
             connection_revision = account.connection_revision + 1,
-            last_error_code = 'WORKER_HEARTBEAT_LOST'
+            last_error_code = CASE
+              WHEN account.connection_status = 'degraded'
+                THEN COALESCE(account.last_error_code, 'WORKER_HEARTBEAT_LOST')
+              ELSE 'WORKER_HEARTBEAT_LOST'
+            END
         FROM expired
         WHERE account.account_id = expired.account_id
           AND account.lease_generation = expired.generation
@@ -1738,6 +1771,27 @@ async fn expire_stale_state(database: &PgPool) -> Result<(), ApiError> {
     .execute(&mut *transaction)
     .await
     .map_err(|error| ApiError::database("expire stale account leases", error))?;
+    // Only a worker with a lease answers a stop. Without one nothing runs any more, so there is nothing
+    // left to wait for.
+    sqlx_core::query::query(
+        r#"
+        UPDATE execution_mt5_vm_accounts account
+        SET connection_status = 'disconnected', worker_id = NULL, last_error_code = NULL
+        WHERE account.connection_status <> 'disconnected'
+          AND (
+            account.disconnect_requested_revision IS NOT NULL OR
+            account.removal_requested_at IS NOT NULL
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM execution_mt5_vm_account_leases lease
+            WHERE lease.account_id = account.account_id AND lease.status = 'active'
+          )
+        "#,
+    )
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| ApiError::database("finish disconnects without a worker", error))?;
     sqlx_core::query::query(
         r#"
         UPDATE execution_mt5_vm_control_commands command
@@ -1927,7 +1981,7 @@ async fn schedule_one(database: &PgPool) -> Result<bool, ApiError> {
         UPDATE execution_mt5_vm_accounts
         SET connection_status = 'provisioning', worker_id = $2,
             lease_generation = $3, connection_revision = $4,
-            runtime_version = $5, last_error_code = NULL
+            runtime_version = $5
         WHERE account_id = $1
         "#,
     )
@@ -2814,6 +2868,194 @@ mod tests {
         assert_eq!(worker_substrate(&hello), "bare_metal");
         hello.capacity += 1;
         assert!(validate_hello(&hello).is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs MT5_MANAGED_TEST_DATABASE_URL, a migrated disposable PostgreSQL"]
+    async fn managed_database_refused_logins_and_lost_workers_do_not_hold_an_account() {
+        let state = managed_database_state().await;
+        let database = database(&state).expect("production state has a database");
+        let owner_id = Uuid::new_v4();
+        let account_id = format!("account-{}", Uuid::new_v4().simple());
+        let worker_id = format!("worker-{}", Uuid::new_v4().simple());
+        let runtime_version = format!("test-{}", Uuid::new_v4().simple());
+        sqlx_core::query::query(
+            "INSERT INTO users (id, email, email_verified, display_name, status) \
+             VALUES ($1, $2, true, 'Managed disconnect owner', 'active')",
+        )
+        .bind(owner_id)
+        .bind(format!("managed-disconnect-{owner_id}@example.invalid"))
+        .execute(database)
+        .await
+        .expect("seed an owner");
+        sqlx_core::query::query(
+            r#"
+            INSERT INTO execution_accounts (
+              id, user_id, venue_kind, broker_code, external_account_ref, server,
+              label, mode, status, trade_allowed, secret_ref, connector_kind
+            ) VALUES (
+              $1, $2, 'metatrader5', 'mt5', $1, '', 'Synthetic managed account',
+              'unknown', 'connecting', false, $3, 'windows_vm'
+            )
+            "#,
+        )
+        .bind(&account_id)
+        .bind(owner_id)
+        .bind(format!("mt5-{}", Uuid::new_v4().simple()))
+        .execute(database)
+        .await
+        .expect("seed an execution account");
+        sqlx_core::query::query(
+            r#"
+            INSERT INTO execution_mt5_vm_accounts (
+              user_id, account_id, normalized_server, masked_login_suffix,
+              persistence_mode, connection_status, connection_revision,
+              identity_fingerprint, server_fingerprint, required_runtime_version
+            ) VALUES ($1, $2, '', '4567', 'managed', 'queued', 1, $3, $4, $5)
+            "#,
+        )
+        .bind(owner_id)
+        .bind(&account_id)
+        .bind(sha256(account_id.as_bytes()).to_vec())
+        .bind(sha256(worker_id.as_bytes()).to_vec())
+        .bind(&runtime_version)
+        .execute(database)
+        .await
+        .expect("seed a managed account");
+        let mut bootstrap_headers = HeaderMap::new();
+        bootstrap_headers.insert(
+            "x-mt5-vm-bootstrap-token",
+            HeaderValue::from_static(MANAGED_DATABASE_BOOTSTRAP_TOKEN),
+        );
+        let Json(hello) = worker_hello(
+            State(state.clone()),
+            bootstrap_headers,
+            Json(WorkerHelloRequest {
+                worker_id: worker_id.clone(),
+                protocol_min: MT5_VM_CONTROL_PROTOCOL_VERSION,
+                protocol_max: MT5_VM_CONTROL_PROTOCOL_VERSION,
+                agent_version: "1.0.0".into(),
+                image_version: "test".into(),
+                runtime_version,
+                capacity: 1,
+                region: "test-region".into(),
+                capabilities: ["installed_slots".to_owned(), "bare_metal".to_owned()]
+                    .into_iter()
+                    .collect(),
+            }),
+        )
+        .await
+        .expect("enroll a worker");
+
+        let account = || async {
+            let row = sqlx_core::query::query(
+                "SELECT connection_status, worker_id, last_error_code, connection_revision \
+                 FROM execution_mt5_vm_accounts WHERE account_id = $1",
+            )
+            .bind(&account_id)
+            .fetch_one(database)
+            .await
+            .expect("load the account");
+            (
+                row.try_get::<String, _>(0).expect("status"),
+                row.try_get::<Option<String>, _>(1).expect("worker"),
+                row.try_get::<Option<String>, _>(2).expect("error"),
+                row.try_get::<i64, _>(3).expect("revision") as u64,
+            )
+        };
+        let set = |change: &'static str| async {
+            sqlx_core::query::query(change)
+                .bind(&account_id)
+                .execute(database)
+                .await
+                .expect("change the account");
+        };
+        let fail_login = |error_code: &'static str| async {
+            scheduler_tick(&state).await.expect("place the account");
+            let Json(polled) = worker_poll(
+                State(state.clone()),
+                worker_headers(&hello.session_token),
+                Json(WorkerPollRequest {
+                    protocol_version: hello.protocol_version,
+                    worker_id: worker_id.clone(),
+                    session_generation: hello.session_generation,
+                    max_commands: None,
+                }),
+            )
+            .await
+            .expect("poll the login");
+            let command = polled.commands.first().expect("a login command");
+            for ack in [WorkerCommandAckKind::Received, WorkerCommandAckKind::Failed] {
+                let _ = worker_ack(
+                    State(state.clone()),
+                    worker_headers(&hello.session_token),
+                    Json(WorkerCommandAckRequest {
+                        protocol_version: hello.protocol_version,
+                        worker_id: worker_id.clone(),
+                        session_generation: hello.session_generation,
+                        account_id: account_id.clone(),
+                        lease_generation: command.lease_generation,
+                        command_id: command.command_id.clone(),
+                        ack,
+                        result_json: None,
+                        error_code: (ack == WorkerCommandAckKind::Failed)
+                            .then(|| error_code.to_owned()),
+                    }),
+                )
+                .await
+                .expect("acknowledge the login");
+            }
+        };
+        let disconnect = |revision: u64| {
+            super::super::mt5_vm_connections::disconnect_account_for_test(
+                state.clone(),
+                MANAGED_DATABASE_ADMIN_TOKEN,
+                owner_id.to_string(),
+                account_id.clone(),
+                revision,
+            )
+        };
+
+        // A wrong password is not sent to the broker again and again.
+        fail_login("MT5_LOGIN_FAILED").await;
+        scheduler_tick(&state).await.expect("sweep");
+        let (status, worker, error, revision) = account().await;
+        assert_eq!(("degraded", None), (status.as_str(), worker));
+        assert_eq!(Some("MT5_LOGIN_FAILED"), error.as_deref());
+        let (status, _) = disconnect(revision).await.expect("disconnect");
+        assert_eq!("disconnected", status);
+
+        // Any other failed login starts again after its lease, and still says why it failed.
+        set(
+            "UPDATE execution_mt5_vm_accounts SET connection_status = 'queued', \
+             disconnect_requested_revision = NULL WHERE account_id = $1",
+        )
+        .await;
+        fail_login("MT5_IPC_TIMEOUT").await;
+        let end_lease = "UPDATE execution_mt5_vm_account_leases \
+             SET expires_at = now() - interval '1 second' WHERE account_id = $1";
+        set(end_lease).await;
+        scheduler_tick(&state)
+            .await
+            .expect("place the account again");
+        let (status, worker, error, _) = account().await;
+        assert_eq!("provisioning", status);
+        assert!(worker.is_some());
+        assert_eq!(Some("MT5_IPC_TIMEOUT"), error.as_deref());
+
+        // The worker is gone before the disconnect: nobody will answer the stop.
+        set(end_lease).await;
+        let (_, _, _, revision) = account().await;
+        let (status, revision) = disconnect(revision).await.expect("disconnect");
+        assert_eq!("degraded", status);
+        let repeated = disconnect(revision).await.expect("disconnect again");
+        assert_eq!(("degraded".to_owned(), revision), repeated);
+        scheduler_tick(&state).await.expect("finish the disconnect");
+        let (status, worker, error, _) = account().await;
+        assert_eq!(
+            ("disconnected", None, None),
+            (status.as_str(), worker, error)
+        );
     }
 
     #[tokio::test]

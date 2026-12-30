@@ -101,6 +101,7 @@ import { CopierGuidePanel } from "./CopierGuidePanel";
 import { useI18n } from "@/hooks/useI18n";
 import {
   EXECUTION_STATUS_TRANSLATION_KEYS,
+  executionLoginErrorKey,
   type Translate,
   type TranslationKey,
 } from "@/i18n/localization";
@@ -938,6 +939,13 @@ function ExecutionAccountRail() {
                     {account.statusReason === "ea_update_required" && (
                       <span className="mt-1 block text-[11px] font-semibold text-bear">
                         {eaUpgradeLabel(account)}
+                      </span>
+                    )}
+                    {account.lastErrorCode && (
+                      <span className="mt-1 block text-[11px] leading-4 text-bear">
+                        {t(executionLoginErrorKey(account.lastErrorCode), {
+                          code: account.lastErrorCode,
+                        })}
                       </span>
                     )}
                   </span>

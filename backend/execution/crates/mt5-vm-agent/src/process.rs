@@ -428,6 +428,7 @@ struct RuntimeLayout {
     ea_profile: Option<String>,
     slot_id: Option<String>,
     ea_gateway_origin: Option<String>,
+    ea_profile_chart_path: Option<PathBuf>,
 }
 
 struct ManagedRuntime {
@@ -520,7 +521,11 @@ impl ProcessRuntimeDriver {
         })
     }
 
-    fn prepare_runtime(&mut self, account_id: &str) -> Result<RuntimeLayout, DriverError> {
+    fn prepare_runtime(
+        &mut self,
+        account_id: &str,
+        server: &str,
+    ) -> Result<RuntimeLayout, DriverError> {
         let runtime_directory = checked_runtime_directory(&self.config.data_root, account_id)
             .map_err(|_| DriverError::new("UNSAFE_RUNTIME_PATH"))?;
         run_acl_helper(&self.config, &runtime_directory)?;
@@ -567,6 +572,9 @@ impl ProcessRuntimeDriver {
             validate_managed_ea_topology(&slot, &terminal_state_root)?;
             forget_managed_ea_sessions(&terminal_state_root)?;
             discard_pending_terminal_update(&terminal_state_root)?;
+            if learn_broker_servers(&terminal_state_config, server).is_err() {
+                eprintln!("managed MT5 worker: the broker list of this host could not be copied");
+            }
         }
         Ok(RuntimeLayout {
             runtime_directory,
@@ -576,6 +584,7 @@ impl ProcessRuntimeDriver {
             ea_profile: slot.ea_profile,
             slot_id: slot.slot_id,
             ea_gateway_origin: slot.ea_gateway_origin,
+            ea_profile_chart_path: slot.ea_profile_chart_path,
         })
     }
 
@@ -672,6 +681,7 @@ impl ProcessRuntimeDriver {
             symbol,
             timeout_ms: config.io_timeout.as_millis().clamp(1_000, 30_000) as u64,
             terminal_profile: layout.ea_profile.as_deref(),
+            terminal_chart_path: layout.ea_profile_chart_path.as_deref(),
         };
         let mut bootstrap_json = Zeroizing::new(
             serde_json::to_string(&bootstrap)
@@ -687,8 +697,9 @@ impl ProcessRuntimeDriver {
         bootstrap_json.zeroize();
 
         let mut pair = starting.finish(adapter_stdin, adapter_events, signer, verifier)?;
-        let snapshot: SnapshotSummary = pair.receive(
-            config,
+        // One login may start MT5 twice: the second time with the EA on a symbol of this broker.
+        let snapshot: SnapshotSummary = pair.receive_within(
+            config.io_timeout * 3 / 2,
             account_id,
             lease_generation,
             MessageKind::AccountSnapshot,
@@ -779,7 +790,7 @@ impl ProcessRuntimeDriver {
         if self.runtimes.contains_key(account_id) {
             return Err(DriverError::new("RUNTIME_ALREADY_EXISTS"));
         }
-        let layout = self.prepare_runtime(account_id)?;
+        let layout = self.prepare_runtime(account_id, credential.server())?;
         self.runtimes.insert(
             account_id.to_owned(),
             ManagedRuntime {
@@ -1061,7 +1072,22 @@ impl ProcessPair {
         lease_generation: u64,
         expected_kind: MessageKind,
     ) -> Result<T, DriverError> {
-        let line = match self.adapter_events.recv_timeout(config.io_timeout) {
+        self.receive_within(
+            config.io_timeout,
+            account_id,
+            lease_generation,
+            expected_kind,
+        )
+    }
+
+    fn receive_within<T: for<'de> serde::Deserialize<'de>>(
+        &mut self,
+        timeout: Duration,
+        account_id: &str,
+        lease_generation: u64,
+        expected_kind: MessageKind,
+    ) -> Result<T, DriverError> {
+        let line = match self.adapter_events.recv_timeout(timeout) {
             Ok(line) => line,
             Err(RecvTimeoutError::Timeout) => return Err(DriverError::new("ADAPTER_IPC_TIMEOUT")),
             Err(RecvTimeoutError::Disconnected) => {
@@ -1103,6 +1129,7 @@ fn adapter_error_class(value: &str) -> &'static str {
         "MT5_IPC_FAILED" => "MT5_IPC_FAILED",
         "MT5_VERSION_UNSUPPORTED" => "MT5_VERSION_UNSUPPORTED",
         "MT5_LOGIN_FAILED" => "MT5_LOGIN_FAILED",
+        "MT5_TERMINAL_PATH_MISMATCH" => "MT5_TERMINAL_PATH_MISMATCH",
         "MT5_ACCOUNT_STATE_UNAVAILABLE" => "MT5_ACCOUNT_STATE_UNAVAILABLE",
         "MT5_SYMBOLS_UNAVAILABLE" => "MT5_SYMBOLS_UNAVAILABLE",
         "MT5_SYMBOL_UNAVAILABLE" => "MT5_SYMBOL_UNAVAILABLE",
@@ -1128,6 +1155,8 @@ struct AdapterBootstrap<'a> {
     timeout_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     terminal_profile: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    terminal_chart_path: Option<&'a Path>,
 }
 
 fn run_acl_helper(
@@ -1489,6 +1518,47 @@ fn discard_pending_terminal_update(terminal_state_root: &Path) -> Result<(), Dri
     fs::remove_dir_all(updates).map_err(|_| DriverError::new("TERMINAL_UPDATE_DISCARD_FAILED"))
 }
 
+/// The server that the MT5 with these settings logged in to last.
+fn last_server(config_directory: &Path) -> Option<String> {
+    let bytes = fs::read(config_directory.join("common.ini")).ok()?;
+    decode_mt5_text(&bytes)
+        .ok()?
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| !line.eq_ignore_ascii_case("[Common]"))
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .find_map(|line| line.strip_prefix("Server="))
+        .filter(|server| !server.is_empty())
+        .map(str::to_owned)
+}
+
+/// Gives the slot the best broker list (`servers.dat`: server addresses, no accounts) of the MT5s on this
+/// host: that of one which has logged in to `server`, else the largest. MT5 opens no connection at all to a
+/// server that its own list lacks; it logs nothing and the login ends in an IPC timeout.
+fn learn_broker_servers(slot_config: &Path, server: &str) -> std::io::Result<()> {
+    let rank = |config: &Path| {
+        let size = fs::metadata(config.join("servers.dat")).map_or(0, |file| file.len());
+        let knows = last_server(config).is_some_and(|known| known.eq_ignore_ascii_case(server));
+        (size > 0 && knows, size)
+    };
+    let Some(every_state) = slot_config.parent().and_then(Path::parent) else {
+        return Ok(());
+    };
+    let best = fs::read_dir(every_state)?
+        .filter_map(Result::ok)
+        .map(|state| state.path().join("Config"))
+        .filter(|config| assert_no_reparse_components(config).is_ok())
+        .map(|config| (rank(&config), config))
+        .max();
+    if let Some((_, config)) = best.filter(|(found, _)| *found > rank(slot_config)) {
+        let copied = slot_config.join("servers.dat.copying");
+        fs::copy(config.join("servers.dat"), &copied)?;
+        fs::rename(copied, slot_config.join("servers.dat"))?;
+    }
+    Ok(())
+}
+
 fn write_disabled_mcp_config(
     data_root: &Path,
     runtime_config_directory: &Path,
@@ -1625,7 +1695,8 @@ fn prepare_ea_bootstrap(
         return Ok((None, None));
     };
     let pairing_token_sha256 = format!("{:x}", Sha256::digest(token.expose().as_bytes()));
-    let server = start_ea_bootstrap_server(layout, token, config.io_timeout)?;
+    // The EA comes after the login, which has one and a half of these to itself.
+    let server = start_ea_bootstrap_server(layout, token, config.io_timeout * 2)?;
     Ok((
         Some(server),
         Some(EaBootstrapBindContext {
@@ -2115,8 +2186,12 @@ fn deliver_ea_bootstrap(
     let mut client_pid = 0_u32;
     let client_pid_available =
         unsafe { GetNamedPipeClientProcessId(pipe.0.0, &mut client_pid) } != 0;
-    let client_path_matches =
-        client_pid_available && process_id_matches_path(client_pid, expected_terminal_path);
+    // The EA of the first MT5 of this login, which has been closed since.
+    ensure_driver_condition(
+        client_pid_available && process_path(client_pid).is_some(),
+        EA_PIPE_CLIENT_LEFT,
+    )?;
+    let client_path_matches = process_id_matches_path(client_pid, expected_terminal_path);
     let client_authorized =
         bootstrap_client_is_authorized(client_pid, expected_terminal_pid, client_path_matches);
     ensure_driver_condition(client_authorized, EA_BOOTSTRAP_CLIENT_REJECTED)?;
@@ -2484,6 +2559,7 @@ pub(crate) mod tests {
             ea_profile: None,
             slot_id: None,
             ea_gateway_origin: None,
+            ea_profile_chart_path: None,
         };
         let runtime = EaBootstrapRuntime {
             account_id: "account-01",
@@ -2564,6 +2640,7 @@ pub(crate) mod tests {
             ea_profile: Some("marketlens-profile-01".into()),
             slot_id: Some("slot-01".into()),
             ea_gateway_origin: Some("http://127.0.0.1:8790".into()),
+            ea_profile_chart_path: None,
         };
 
         let runtime = test_ea_runtime(&layout, "account-01", 3, 4242);
@@ -2605,6 +2682,7 @@ pub(crate) mod tests {
             ea_profile: Some("MarketLens-slot-01".into()),
             slot_id: Some("slot-01".into()),
             ea_gateway_origin: Some("http://127.0.0.1:8790".into()),
+            ea_profile_chart_path: None,
         };
         let context = |endpoint: Url| EaBootstrapBindContext {
             client: reqwest::blocking::Client::builder()
@@ -3775,6 +3853,7 @@ for line in sys.stdin:
             ea_profile: None,
             slot_id: None,
             ea_gateway_origin: None,
+            ea_profile_chart_path: None,
         };
         cleanup_runtime_assignment(&config, "cleanup-probe", &cleanup_layout)
             .expect("remove the exact stopped runtime assignment");
@@ -3885,6 +3964,7 @@ for line in sys.stdin:
                         ea_profile: None,
                         slot_id: None,
                         ea_gateway_origin: None,
+                        ea_profile_chart_path: None,
                     },
                     symbol: "EURUSD".into(),
                     pair: None,
@@ -3949,6 +4029,7 @@ for line in sys.stdin:
                         ea_profile: None,
                         slot_id: None,
                         ea_gateway_origin: None,
+                        ea_profile_chart_path: None,
                     },
                     symbol: "EURUSD".into(),
                     pair: None,
@@ -4041,6 +4122,40 @@ for line in sys.stdin:
         );
     }
 
+    #[test]
+    fn a_login_takes_the_broker_list_of_an_mt5_that_knows_the_server() {
+        let root = env::temp_dir().join(format!("marketlens-brokers-{}", uuid::Uuid::new_v4()));
+        let state = |name: &str, list: &str, server: Option<&str>| {
+            let config = root.join(name).join("Config");
+            fs::create_dir_all(&config).expect("create MT5 settings");
+            fs::write(config.join("servers.dat"), list).expect("write broker list");
+            if let Some(server) = server {
+                let text = format!("[Common]\r\nLogin=1\r\nServer={server}\r\n[Charts]\r\n");
+                let mut bytes = vec![0xff, 0xfe];
+                bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+                fs::write(config.join("common.ini"), bytes).expect("write MT5 options");
+            }
+            config
+        };
+        let slot = state("slot", "own", None);
+        state("large", "the largest list", Some("Other-Demo"));
+        state("known", "knows it", Some("Broker-Demo"));
+        let list = || fs::read_to_string(slot.join("servers.dat")).expect("read the slot's list");
+
+        learn_broker_servers(&slot, "Unknown-Demo").expect("take the largest list");
+        assert_eq!(list(), "the largest list");
+        learn_broker_servers(&slot, "broker-demo").expect("take the list that knows the server");
+        assert_eq!(list(), "knows it");
+
+        // Once the slot itself has logged in there, its own list stays.
+        state("slot", "own", Some("Broker-Demo"));
+        fs::remove_dir_all(root.join("known")).expect("remove the other MT5");
+        learn_broker_servers(&slot, "Broker-Demo").expect("keep the own list");
+        assert_eq!(list(), "own");
+        assert!(!slot.join("servers.dat.copying").exists());
+        fs::remove_dir_all(root).expect("remove broker fixture");
+    }
+
     /// The EA comes too early while MT5 still logs in, or leaves without reading, and comes back.
     #[cfg(windows)]
     fn pairing_after_a_client_that_left(before_authorization: bool) -> Value {
@@ -4119,6 +4234,7 @@ for line in sys.stdin:
             ea_profile: Some("MarketLens-slot-01".into()),
             slot_id: Some("slot-01".into()),
             ea_gateway_origin: Some("http://127.0.0.1:8790".into()),
+            ea_profile_chart_path: None,
         };
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind bootstrap test endpoint");
         let endpoint = Url::parse(&format!(

@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 
+import { executionLoginErrorKey, translate } from "../../src/i18n/localization";
+
 const source = (relativePath: string): string =>
   readFileSync(resolve(process.cwd(), relativePath), "utf8");
 
@@ -52,4 +54,25 @@ test("managed MT5 copy describes the bare-metal worker without VM setup instruct
   assert.match(localization, /bare-metal worker/);
   assert.match(localization, /worker bare-metal/);
   assert.doesNotMatch(localization, /VM migration|chuyển VM/);
+});
+
+test("a failed managed MT5 login says why in both languages", () => {
+  assert.equal(executionLoginErrorKey("MT5_LOGIN_FAILED"), "execution.loginError.refused");
+  assert.equal(executionLoginErrorKey("MT5_IPC_TIMEOUT"), "execution.loginError.noAnswer");
+  for (const locale of ["en", "vi"] as const) {
+    assert.match(
+      translate(locale, executionLoginErrorKey("EA_BOOTSTRAP_PIPE_TIMEOUT"), {
+        code: "EA_BOOTSTRAP_PIPE_TIMEOUT",
+      }),
+      /\(EA_BOOTSTRAP_PIPE_TIMEOUT\)/,
+    );
+  }
+});
+
+test("account actions use the revision the account has now, not the one the dialog opened with", () => {
+  const dialog = source("src/components/trade/ExecutionAccountManagementDialog.tsx");
+
+  assert.equal((dialog.match(/await revision\(\)/g) ?? []).length, 3);
+  assert.match(dialog, /const latest = \(await refreshAccounts\(\)\)\.find\(/);
+  assert.match(dialog, /useAtomValue\(executionAccountsAtom\)\.find\(/);
 });

@@ -277,6 +277,9 @@ struct AccountView {
     connection_status: String,
     connection_revision: u64,
     updated_at_ms: u64,
+    /// Why the last login did not work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_error_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     secret_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -306,7 +309,8 @@ const ACCOUNT_VIEW_SQL: &str = r#"
            (extract(epoch from vm.updated_at) * 1000)::bigint AS updated_at_ms,
            registry.secret_ref, vm.pending_secret_ref, vm.worker_id,
            vm.identity_fingerprint,
-           vm.lease_generation, vm.removal_requested_at
+           vm.lease_generation, vm.removal_requested_at,
+           vm.disconnect_requested_revision, vm.last_error_code
     FROM execution_mt5_vm_accounts vm
     JOIN execution_accounts registry
       ON registry.user_id = vm.user_id AND registry.id = vm.account_id
@@ -341,6 +345,9 @@ fn decode_account(row: &PgRow) -> Result<AccountView, ApiError> {
             .try_get::<i64, _>("updated_at_ms")
             .map_err(|error| ApiError::database("decode MT5 update time", error))?
             as u64,
+        last_error_code: row
+            .try_get("last_error_code")
+            .map_err(|error| ApiError::database("decode MT5 login error", error))?,
         secret_ref: row
             .try_get("secret_ref")
             .map_err(|error| ApiError::database("decode MT5 secret reference", error))?,
@@ -721,6 +728,7 @@ async fn reserve_account(
                     },
                     connection_revision: next_revision as u64,
                     updated_at_ms: 0,
+                    last_error_code: None,
                     secret_ref,
                     previous_secret_ref: (!ready).then_some(previous_secret_ref).flatten(),
                     created: false,
@@ -832,6 +840,7 @@ async fn reserve_account(
             connection_status: "blocked".into(),
             connection_revision: revision as u64,
             updated_at_ms: 0,
+            last_error_code: None,
             secret_ref: None,
             previous_secret_ref,
             created,
@@ -996,6 +1005,7 @@ async fn activate_account(
         connection_status: "queued".into(),
         connection_revision: next_revision as u64,
         updated_at_ms: 0,
+        last_error_code: None,
         secret_ref: None,
         previous_secret_ref: None,
         created: false,
@@ -1186,6 +1196,7 @@ async fn reconnect_account(
     .map_err(|error| ApiError::database("queue MT5 reconnect", error))?;
     view.connection_status = "reconnecting".into();
     view.connection_revision += 1;
+    view.last_error_code = None;
     view.secret_ref = None;
     audit(
         &mut transaction,
@@ -1283,6 +1294,14 @@ async fn disconnect_account(
         .map_err(|error| ApiError::database("load MT5 disconnect", error))?
         .ok_or_else(account_not_found)?;
     let mut view = decode_account(&row)?;
+    let disconnect_requested: Option<i64> = row
+        .try_get("disconnect_requested_revision")
+        .map_err(|error| ApiError::database("decode MT5 disconnect request", error))?;
+    if disconnect_requested.is_some() && view.connection_revision == request.expected_revision {
+        // A second click on a page that has read the account since the first one.
+        commit_managed_transaction(transaction, "commit repeated MT5 disconnect").await?;
+        return Ok(Json(view));
+    }
     let fence = sqlx_core::query::query(
         r#"
         SELECT outcome, new_revision, stopping, idempotent
@@ -1311,6 +1330,7 @@ async fn disconnect_account(
     let status = if stopping { "degraded" } else { "disconnected" };
     view.connection_status = status.into();
     view.connection_revision = revision as u64;
+    view.last_error_code = None;
     audit_disconnect_if_needed(
         &mut transaction,
         owner_id,

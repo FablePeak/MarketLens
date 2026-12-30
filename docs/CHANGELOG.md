@@ -4,6 +4,17 @@ All notable changes to the MarketLens. Dates are UTC.
 
 ## [Unreleased]
 
+### Fix - Managed MT5 accounts log in, disconnect and say why they fail (2026-12-30)
+
+- Login: the worker waits until its MT5 can be called (a call before that started a second MT5 without the EA), copies the best `servers.dat` of the host's MT5s before each login and opens
+  the EA's chart on the broker's own symbol name.
+- A worker with one slot synchronizes; its leases are renewed while a login runs.
+- Disconnect: an account whose worker no longer holds a lease becomes "Disconnected"; a repeated click is accepted; the web uses the account's current revision.
+- The reason of a failed login is in the account's row, in its dialog (English and Vietnamese) and in `worker.log`. A refused login is not repeated by itself.
+- CI: the gateway's managed MT5 database tests run against PostgreSQL 17.
+- Files Modified: `phase1_adapter.py`, `mt5-vm-agent/src/{managed,process}.rs`, `execution-gateway/src/{mt5_vm_control,mt5_vm_connections}.rs`, `internal/execution/{client,mt5_connector_client}.go`,
+  `ExecutionAccountManagementDialog.tsx`, `TradeWorkspace.tsx`, `localization.ts`, `types/execution.ts`, `.github/workflows/ci.yml` and their tests.
+
 ### Fix - The managed MT5 worker installs on a real Task Scheduler (2026-12-30)
 
 - The account of the task is compared by security id: Windows returns it without the computer name, so every installation ended with `BAREMETAL_TASK_CONTRACT_INVALID`.

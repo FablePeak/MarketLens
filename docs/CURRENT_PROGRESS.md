@@ -7,11 +7,13 @@ Last updated: 2026-12-30 (Date range specs repaired; Managed MT5 worker back; Da
 ## Current milestone / phase
 
 TradingView 1:1 desktop UI (layout + palette) and removal of Smart Money Concepts; managed
-MT5 worker back in the tree, waiting for its one-time setup on the production host.
+MT5 worker installed on the production host, waiting for a deploy and its first working Demo login.
 
 ## Completed features
 
-- Managed MT5 worker (2026-12-30): one setup command per host, EA 1.27, repeated installs, no self-updating MT5. Waits for the setup on production and a first Demo login.
+- Managed MT5 login (2026-12-30): the worker waits for MT5, copies the broker list, finds the broker's symbol name and keeps its lease; Disconnect always ends;
+  the web says why a login failed. Needs a deploy of the backend.
+- Managed MT5 worker (2026-12-30): one setup command per host, EA 1.27, repeated installs, no self-updating MT5. Installed on production.
 - Date ranges (2026-12-30): an answer that is not the time navigation catalog no longer crashes the page. Page only.
 - Simulator per symbol (2026-12-30): paper positions are filled, marked and closed by the prices of their own symbol only, whatever the chart shows. Page only.
 - Fewer re-renders (2026-12-30): a candle that changes no simulator position notifies nobody, and `useAlertStore(selector)` follows only what it

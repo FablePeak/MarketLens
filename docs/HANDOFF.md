@@ -2,11 +2,26 @@
 
 Last updated: 2026-12-30.
 
+## The first web login of a managed MT5 account failed; fixed, waits for a deploy (2026-12-30)
+
+User: the first account connected on the web ended in "Degraded", and Disconnect did nothing. The worker runs on the production host since commit `8777860f`.
+
+- **Next, by the user, on the production host**: `git pull`, `.\run-backend-production.ps1` (the setup need not run again), then connect the Demo account on the web again.
+  If the web then says that MT5 got no answer from the server: log in to that broker's server once in the host's market-data MT5, then connect again.
+- Why the login failed: the worker asked MT5 to log in before MT5 could be called, which started a second MT5 without the EA's profile; and MT5 opens no connection to a server
+  that is missing in its own `servers.dat`. The worker now waits for MT5 and copies the best broker list of the MT5s on the host before every login. That the list was the cause on the
+  production host is inferred from its MT5 journal, not proven.
+- It would have failed next: a worker with one slot refused every synchronization; a login longer than 45 s lost its lease; the EA's chart needs the broker's own symbol name (`EURUSDm`).
+- Disconnect: without a running worker nobody answers the stop, so the account stayed "Degraded" for ever. The gateway now finishes it by itself, also for the account that is stuck now.
+- The web and `worker.log` say why a login failed. A wrong password is not tried again by itself (brokers lock accounts).
+- Checked: adapter with a real MT5 on the dev computer (one process, the EA loaded, the chart moved to another symbol), worker, gateway, Go and web tests. The gateway's SQL runs in CI
+  against PostgreSQL (`managed_database_*`). **Not checked**: a real broker login.
+
 ## Managed MT5 worker is back, ready to be set up on the production host (2026-12-30)
 
 User: turn the managed MT5 worker on again and finish it. Code is done and pushed; production still runs without it until the user runs one command there.
 
-- **Next, by the user, on the production host**, signed in as the backend's Windows user, backend up: `git pull`, then `.\tools\Setup-ManagedMT5.ps1`. No administrator needed.
+- Done by the user on the production host the same day: `git pull`, then `.\tools\Setup-ManagedMT5.ps1`. No administrator needed.
   After "Managed MT5 is on": web, Trade, Add, "Connect through the backend", type login, master password and server of a **Demo** account. Live is refused by design.
 - 2026-12-30, user: tried to log in in the MT5 window of the setup, which closed. That window is only the setup's check; the script now says so. How that run ended is not
   known (it was not on the dev computer); a click in the window can disturb it, then run the setup again.
@@ -28,7 +43,7 @@ User: turn the managed MT5 worker on again and finish it. Code is done and pushe
 - Looser on purpose: `servers.dat` is not pinned, a changed `terminal64.exe` passes when MetaQuotes signed it.
 - Checked on the dev computer with a real MT5: the setup command fresh and again (about 50 s each), then launcher, worker, MT5 and EA against a stand-in for the gateway and a
   stand-in for the Python `MetaTrader5` module: connect, stop, connect again, stop, also with an MT5 update pending. All pass.
-- **Not checked**: a real broker login, the real gateway and database with it, `run-backend-production.ps1` with the worker, the Scheduled Task running. The first Demo account is that test.
+- **Not checked** then: a real broker login. The first one failed, see above.
 - Read `docs/MT5_BAREMETAL_MANAGED_EA_RUNBOOK.md` and `.claude/skills/marketlens-lessons/references/mt5-managed-worker.md` before touching it.
 - Checked: Rust workspace tests (253) and fmt, `test_managed_setup` (9), `test_baremetal_worker_install` (15), EA contract (5), adapter and snapshot tests, frontend types, EA release test.
 

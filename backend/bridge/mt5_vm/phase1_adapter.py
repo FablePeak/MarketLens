@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import hmac
 import json
 import ntpath
 import math
+import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -43,6 +46,7 @@ BOOTSTRAP_KEYS = {
     "symbol",
     "timeout_ms",
     "terminal_profile",
+    "terminal_chart_path",
 }
 FRAME_KEYS = {
     "protocol_version",
@@ -59,6 +63,12 @@ FRAME_KEYS = {
 }
 ALLOWED_COMMANDS = {"agent_heartbeat", "stop_account", "snapshot_sync", "history_sync"}
 MAX_SYNC_SYMBOLS = 256
+TERMINAL_PIPE_DIRECTORY = "\\\\.\\pipe\\"
+TERMINAL_PIPE_PREFIX = "MT5.Terminal."
+TERMINAL_START_SECONDS = 20.0
+TERMINAL_CLOSE_SECONDS = 10.0
+SYMBOL_LIST_SECONDS = 15.0
+SYMBOL_LIST_POLL_SECONDS = 0.5
 
 
 class AdapterInputError(ValueError):
@@ -77,7 +87,11 @@ def _validate_identifier(value: Any, field: str) -> str:
 
 
 def validate_bootstrap(raw: Any) -> dict[str, Any]:
-    required_keys = BOOTSTRAP_KEYS - {"timeout_ms", "terminal_profile"}
+    required_keys = BOOTSTRAP_KEYS - {
+        "timeout_ms",
+        "terminal_profile",
+        "terminal_chart_path",
+    }
     if (
         not isinstance(raw, dict)
         or set(raw) - BOOTSTRAP_KEYS
@@ -129,6 +143,15 @@ def validate_bootstrap(raw: Any) -> dict[str, Any]:
     terminal_profile = None
     if terminal_profile_raw is not None:
         terminal_profile = _validate_identifier(terminal_profile_raw, "terminal_profile")
+    terminal_chart_path = raw.get("terminal_chart_path")
+    if terminal_chart_path is not None and (
+        terminal_profile is None
+        or not isinstance(terminal_chart_path, str)
+        or not Path(terminal_chart_path).is_absolute()
+        or [part.casefold() for part in Path(terminal_chart_path).parts[-5:]]
+        != ["mql5", "profiles", "charts", terminal_profile.casefold(), "chart01.chr"]
+    ):
+        raise AdapterInputError("invalid terminal chart path")
 
     return {
         "worker_id": worker_id,
@@ -142,6 +165,7 @@ def validate_bootstrap(raw: Any) -> dict[str, Any]:
         "symbol": symbol,
         "timeout_ms": timeout_ms,
         "terminal_profile": terminal_profile,
+        "terminal_chart_path": terminal_chart_path,
     }
 
 
@@ -161,6 +185,93 @@ def launch_terminal_profile(cfg: dict[str, Any]) -> subprocess.Popen[bytes] | No
         close_fds=True,
         creationflags=creation_flags,
     )
+
+
+def _terminal_pipes() -> set[str]:
+    try:
+        names = os.listdir(TERMINAL_PIPE_DIRECTORY)
+    except OSError:
+        return set()
+    return {name for name in names if name.startswith(TERMINAL_PIPE_PREFIX)}
+
+
+def _start_terminal(cfg: dict[str, Any]) -> subprocess.Popen[bytes] | None:
+    """Starts MT5 with its profile and returns when it can be called.
+
+    ``mt5.initialize`` starts a second MT5, without the profile, when it does not find the first one
+    yet. One of the two then ends itself ("terminal process already started") and the login fails.
+    """
+    before = _terminal_pipes()
+    process = launch_terminal_profile(cfg)
+    if process is None:
+        return None
+    deadline = time.monotonic() + TERMINAL_START_SECONDS
+    while time.monotonic() < deadline and process.poll() is None and not _terminal_pipes() - before:
+        time.sleep(0.1)
+    return process
+
+
+def _post_close(process_id: int) -> None:
+    """Asks the main window of this MT5 to close, like its X button."""
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32")
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+
+    def visit(window: int, _parameter: int) -> bool:
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
+        if owner.value == process_id:
+            name = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(window, name, len(name))
+            if name.value.startswith("MetaQuotes::MetaTrader"):
+                user32.PostMessageW(window, 0x0010, 0, 0)  # WM_CLOSE
+        return True
+
+    user32.EnumWindows(callback_type(visit), 0)
+
+
+def _close_terminal(process: subprocess.Popen[bytes]) -> None:
+    """Closes MT5 normally, so that it keeps the symbols it has just downloaded; ends it otherwise."""
+    if process.poll() is None:
+        _post_close(process.pid)
+        try:
+            process.wait(timeout=TERMINAL_CLOSE_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=TERMINAL_CLOSE_SECONDS)
+
+
+def _chart_symbol(chart: str) -> str:
+    match = re.search(r"(?m)^symbol=([^\r\n]*)", chart)
+    return match.group(1).strip() if match else ""
+
+
+def _reopen_on_symbol(
+    cfg: dict[str, Any], process: subprocess.Popen[bytes], chart: str, symbol: str
+) -> subprocess.Popen[bytes] | None:
+    """Starts MT5 again with the EA on a symbol of this broker.
+
+    An EA does not run on a chart without prices, and the chart of the slot is EURUSD, which is
+    ``EURUSDm`` or ``EURUSD.pro`` at some brokers. The worker puts its own chart back at every start.
+    """
+    chart_path = Path(cfg["terminal_chart_path"])
+    _close_terminal(process)
+    # MT5 has saved its charts while it closed.
+    for saved in chart_path.parent.glob("*.chr"):
+        saved.unlink()
+    chart_path.write_bytes(
+        re.sub(r"(?m)^symbol=[^\r\n]*", lambda _match: f"symbol={symbol}", chart, count=1).encode("utf-8")
+    )
+    # An update that MT5 has downloaded meanwhile would install itself now and end this start.
+    updates = os.path.join(os.path.realpath(chart_path.parents[4]), "liveupdate")
+    if os.path.normcase(os.path.realpath(updates)) == os.path.normcase(updates):
+        shutil.rmtree(updates, ignore_errors=True)
+    return _start_terminal(cfg)
 
 
 def _length_prefixed(fields: list[str]) -> bytes:
@@ -306,13 +417,42 @@ def _count(value: Any) -> int | None:
     return None if value is None else len(value)
 
 
-def _select_symbol(mt5: Any, requested: str) -> str:
-    if requested:
-        return requested
+def _broker_symbols(mt5: Any) -> tuple[Any, ...]:
+    """The broker's symbols. After the first login to a server they arrive in parts."""
+    deadline = time.monotonic() + SYMBOL_LIST_SECONDS
+    seen: list[int] = []
+    while time.monotonic() < deadline:
+        terminal = mt5.terminal_info()
+        connected = terminal is not None and bool(getattr(terminal, "connected", False))
+        seen.append(int(mt5.symbols_total() or 0) if connected else 0)
+        if seen[-1] > 0 and seen[-3:] == [seen[-1]] * 3:
+            break
+        time.sleep(SYMBOL_LIST_POLL_SECONDS)
     symbols = mt5.symbols_get()
-    if symbols is None:
+    if not symbols:
         raise RuntimeError("MT5_SYMBOLS_UNAVAILABLE")
-    for candidate in symbols[:200]:
+    return tuple(symbols)
+
+
+def _broker_symbol(mt5: Any, symbols: tuple[Any, ...], requested: str) -> str:
+    """The name this broker gives to a symbol: EURUSD may be ``EURUSDm`` or ``EURUSD.pro``."""
+    wanted = requested.casefold()
+
+    def rank(symbol: Any) -> tuple[Any, ...]:
+        name = str(getattr(symbol, "name", ""))
+        return (
+            getattr(symbol, "trade_mode", 4) == 0,
+            name.casefold() != wanted,
+            not name.casefold().startswith(wanted),
+            not bool(getattr(symbol, "visible", False)),
+            len(name),
+            name,
+        )
+
+    named = [s for s in symbols if wanted and wanted in str(getattr(s, "name", "")).casefold()]
+    if named:
+        return str(min(named, key=rank).name)
+    for candidate in symbols:
         name = str(getattr(candidate, "name", ""))
         if name and bool(getattr(candidate, "visible", False)) and mt5.symbol_info_tick(name) is not None:
             return name
@@ -344,39 +484,53 @@ def _symbol_snapshot(mt5: Any, symbol: str) -> dict[str, Any]:
     }
 
 
+def _log_in(mt5: Any, cfg: dict[str, Any]) -> None:
+    if not mt5.initialize(
+        cfg["terminal_path"],
+        login=cfg["login"],
+        password=cfg["password"],
+        server=cfg["server"],
+        timeout=cfg["timeout_ms"],
+        portable=False,
+    ):
+        raise RuntimeError(mt5_initialize_error_class(mt5))
+    try:
+        terminal = mt5.terminal_info()
+        if terminal is None or not _terminal_path_matches(
+            cfg["terminal_path"], getattr(terminal, "path", None)
+        ):
+            raise RuntimeError("MT5_TERMINAL_PATH_MISMATCH")
+        if not mt5.login(
+            cfg["login"],
+            password=cfg["password"],
+            server=cfg["server"],
+            timeout=cfg["timeout_ms"],
+        ):
+            raise RuntimeError(mt5_initialize_error_class(mt5))
+    except Exception:
+        mt5.shutdown()
+        raise
+
+
 def initialize_and_snapshot(mt5: Any, cfg: dict[str, Any]) -> dict[str, Any]:
     initialized = False
     try:
-        launch_terminal_profile(cfg)
-        initialized = bool(
-            mt5.initialize(
-                cfg["terminal_path"],
-                login=cfg["login"],
-                password=cfg["password"],
-                server=cfg["server"],
-                timeout=cfg["timeout_ms"],
-                portable=False,
-            )
-        )
-        if not initialized:
-            raise RuntimeError(mt5_initialize_error_class(mt5))
+        chart_path = cfg["terminal_chart_path"]
+        # Read before MT5 runs: it saves its own form of the chart when it closes.
+        chart = Path(chart_path).read_bytes().decode("utf-8") if chart_path else ""
+        process = _start_terminal(cfg)
+        _log_in(mt5, cfg)
+        initialized = True
+        symbols = _broker_symbols(mt5)
+        selected_symbol = _broker_symbol(mt5, symbols, cfg["symbol"])
+        if process is not None and chart and _chart_symbol(chart) != selected_symbol:
+            mt5.shutdown()
+            initialized = False
+            _reopen_on_symbol(cfg, process, chart, selected_symbol)
+            _log_in(mt5, cfg)
+            initialized = True
+            _broker_symbols(mt5)
 
-        initialized_terminal = mt5.terminal_info()
-        if initialized_terminal is None or not _terminal_path_matches(
-            cfg["terminal_path"], getattr(initialized_terminal, "path", None)
-        ):
-            raise RuntimeError("MT5_TERMINAL_PATH_MISMATCH")
-
-        authenticated = bool(
-            mt5.login(
-                cfg["login"],
-                password=cfg["password"],
-                server=cfg["server"],
-                timeout=cfg["timeout_ms"],
-            )
-        )
-        if not authenticated:
-            raise RuntimeError("MT5_LOGIN_FAILED")
         account = mt5.account_info()
         terminal = mt5.terminal_info()
         if account is None or terminal is None:
@@ -393,7 +547,6 @@ def initialize_and_snapshot(mt5: Any, cfg: dict[str, Any]) -> dict[str, Any]:
         history_to = datetime.now(timezone.utc)
         history_orders = mt5.history_orders_get(history_from, history_to)
         history_deals = mt5.history_deals_get(history_from, history_to)
-        selected_symbol = _select_symbol(mt5, cfg["symbol"])
 
         return _json_safe(
             {
@@ -451,6 +604,8 @@ def mt5_initialize_error_class(mt5: Any) -> str:
         return "MT5_IPC_SEND_FAILED"
     if code == -10000:
         return "MT5_IPC_FAILED"
+    if code == -6:
+        return "MT5_LOGIN_FAILED"
     if code == -5:
         return "MT5_VERSION_UNSUPPORTED"
     return "MT5_INITIALIZE_FAILED"
@@ -487,6 +642,9 @@ def _collect_snapshot_sync(mt5: Any, payload: Any) -> dict[str, Any]:
             raise AdapterInputError("duplicate snapshot sync symbol")
         seen.add(key)
         symbols.append(symbol)
+    available = tuple(mt5.symbols_get() or ())
+    if available:
+        symbols = [_broker_symbol(mt5, available, symbol) for symbol in symbols]
     return phase4_snapshots.collect_snapshots(mt5, symbols=symbols)
 
 

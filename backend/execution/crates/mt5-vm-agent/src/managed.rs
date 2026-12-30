@@ -470,6 +470,12 @@ pub trait ManagedRuntimeDriver {
         1
     }
 
+    /// Whether commands go through `execute_batch`. The slot actors take only whole tasks, also when
+    /// this host has a single slot.
+    fn takes_batches(&self) -> bool {
+        self.parallelism() > 1
+    }
+
     fn execute_batch(
         &mut self,
         tasks: Vec<ManagedRuntimeTask>,
@@ -913,6 +919,10 @@ impl<Driver: ManagedRuntimeDriver + Send + 'static> ManagedRuntimeDriver
         self.actors.len()
     }
 
+    fn takes_batches(&self) -> bool {
+        true
+    }
+
     fn execute_batch(
         &mut self,
         tasks: Vec<ManagedRuntimeTask>,
@@ -941,6 +951,9 @@ impl ManagedRuntimeDriver for ProcessRuntimeDriver {
             .map_err(|error| error.error_class)?;
         if !started.snapshot.passes_phase1_demo_gate() {
             let _ = RuntimeDriver::stop(self, account_id, lease_generation);
+            if started.snapshot.mode != "demo" {
+                return Err("MT5_DEMO_ACCOUNT_REQUIRED");
+            }
             return Err("MANAGED_WORKER_INITIAL_SNAPSHOT_FAILED");
         }
         Ok(())
@@ -990,7 +1003,21 @@ pub struct ManagedWorker<Driver> {
     history_lookback_ms: i64,
     worker_substrate: String,
     leases: HashMap<String, u64>,
+    /// Those of `leases` that the last heartbeat has renewed.
+    renewed_leases: HashMap<String, u64>,
     sync_sequences: HashMap<String, i64>,
+}
+
+/// The code that the gateway stores. The operator's log gets it too: the worker goes on after a failed
+/// command, so nothing else would tell there why a login failed.
+fn failed_command_code(kind: WorkerCommandKind, error: ManagedError) -> &'static str {
+    let code = if valid_error_code(error.code()) {
+        error.code()
+    } else {
+        "MANAGED_WORKER_COMMAND_FAILED"
+    };
+    eprintln!("managed MT5 worker: {kind:?} failed: {code}");
+    code
 }
 
 fn take_command_payload(
@@ -1078,6 +1105,7 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
             history_lookback_ms,
             worker_substrate: worker_substrate.to_owned(),
             leases: HashMap::new(),
+            renewed_leases: HashMap::new(),
             sync_sequences: HashMap::new(),
         })
     }
@@ -1099,7 +1127,7 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
                 lease_generation: *lease_generation,
             })
             .collect::<Vec<_>>();
-        if self.driver.parallelism() > 1 {
+        if self.driver.takes_batches() {
             let tasks = leases
                 .iter()
                 .map(|lease| ManagedRuntimeTask::Heartbeat {
@@ -1131,9 +1159,13 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
                 protocol_version: self.session.protocol_version,
                 worker_id: self.session.worker_id.clone(),
                 session_generation: self.session.session_generation,
-                leases,
+                leases: leases.clone(),
             },
         )?;
+        self.renewed_leases = leases
+            .into_iter()
+            .map(|lease| (lease.account_id, lease.lease_generation))
+            .collect();
         Ok(())
     }
 
@@ -1147,7 +1179,7 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
                 max_commands: Some(4),
             },
         )?;
-        if self.driver.parallelism() > 1 {
+        if self.driver.takes_batches() {
             return self.process_parallel_commands(response.commands);
         }
         for command in response.commands {
@@ -1203,7 +1235,11 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
             .iter_mut()
             .map(|(_, task)| task.take().expect("prepared task consumed once"))
             .collect::<Vec<_>>();
-        let results = self.driver.execute_batch(tasks);
+        let claims = prepared
+            .iter()
+            .map(|(command, _)| (command.account_id.clone(), command.lease_generation))
+            .collect();
+        let results = self.execute_while_alive(tasks, claims);
         if results.len() != prepared.len() {
             return Err(ManagedError("MANAGED_WORKER_ACTOR_RESULT_INVALID"));
         }
@@ -1212,10 +1248,13 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
                 Ok(ManagedRuntimeOutput::Provisioned) => {
                     self.leases
                         .insert(command.account_id.clone(), command.lease_generation);
+                    self.renewed_leases
+                        .insert(command.account_id.clone(), command.lease_generation);
                     Ok(json!({"status": "synchronizing"}))
                 }
                 Ok(ManagedRuntimeOutput::Stopped) => {
                     self.leases.remove(&command.account_id);
+                    self.renewed_leases.remove(&command.account_id);
                     self.sync_sequences.remove(&command.account_id);
                     Ok(json!({"status": "stopped"}))
                 }
@@ -1244,6 +1283,41 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
             self.ack_parallel_outcome(&command, outcome)?;
         }
         Ok(())
+    }
+
+    /// Runs the tasks while a second thread renews the leases: a login may take longer than a lease lasts,
+    /// and the gateway refuses the result of a login whose lease has ended.
+    fn execute_while_alive(
+        &mut self,
+        tasks: Vec<ManagedRuntimeTask>,
+        mut claims: HashMap<String, u64>,
+    ) -> Vec<Result<ManagedRuntimeOutput, &'static str>> {
+        let interval = self.heartbeat_interval();
+        claims.extend(self.renewed_leases.clone());
+        let request = WorkerHeartbeatRequest {
+            protocol_version: self.session.protocol_version,
+            worker_id: self.session.worker_id.clone(),
+            session_generation: self.session.session_generation,
+            leases: claims
+                .into_iter()
+                .map(|(account_id, lease_generation)| WorkerLeaseClaim {
+                    account_id,
+                    lease_generation,
+                })
+                .collect(),
+        };
+        let (client, session, driver) = (&self.client, &self.session, &mut self.driver);
+        thread::scope(|scope| {
+            let (running, ended) = mpsc::channel::<()>();
+            scope.spawn(move || {
+                while ended.recv_timeout(interval) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    let _ = client.heartbeat(session, &request);
+                }
+            });
+            let results = driver.execute_batch(tasks);
+            drop(running);
+            results
+        })
     }
 
     fn receive_and_validate_command(
@@ -1467,11 +1541,7 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
                 Ok(true)
             }
             Err(error) => {
-                let error_code = if valid_error_code(error.code()) {
-                    error.code()
-                } else {
-                    "MANAGED_WORKER_COMMAND_FAILED"
-                };
+                let error_code = failed_command_code(command.kind, error);
                 let terminal = self.client.ack(
                     &self.session,
                     &command_ack(
@@ -1492,7 +1562,7 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
 
     pub fn reenroll(&mut self, request: &WorkerHelloRequest) -> Result<(), ManagedError> {
         let leases = self.leases.clone();
-        if self.driver.parallelism() > 1 {
+        if self.driver.takes_batches() {
             let tasks = leases
                 .iter()
                 .map(|(account_id, lease_generation)| ManagedRuntimeTask::Stop {
@@ -1521,6 +1591,7 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
             }
         }
         self.leases.clear();
+        self.renewed_leases.clear();
         self.sync_sequences.clear();
         self.session = self.client.hello(request)?;
         Ok(())
@@ -1569,11 +1640,7 @@ impl<Driver: ManagedRuntimeDriver> ManagedWorker<Driver> {
                 Ok(true)
             }
             Err(error) => {
-                let error_code = if valid_error_code(error.code()) {
-                    error.code()
-                } else {
-                    "MANAGED_WORKER_COMMAND_FAILED"
-                };
+                let error_code = failed_command_code(command.kind, error);
                 let terminal = self.client.ack(
                     &self.session,
                     &command_ack(

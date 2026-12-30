@@ -4,8 +4,8 @@ Last updated: 2026-12-30.
 
 ## Immediate (P0)
 
-- Managed MT5 worker (2026-12-30), user: on the production host run `git pull`, then `.\tools\Setup-ManagedMT5.ps1`, then connect one Demo account on the web. It is the first real
-  broker login of this path; read `C:\ProgramData\MarketLens\mt5\worker\logs\worker.log` if it does not become Ready. - Low
+- Managed MT5 worker (2026-12-30), user: on the production host run `git pull`, then `.\run-backend-production.ps1`, then connect the Demo account on the web again. It would be the
+  first real broker login that works; the account's row on the web and `C:\ProgramData\MarketLens\mt5\worker\logs\worker.log` say why if it does not become Ready. - Low
 - Managed MT5 worker: only one account at a time (one slot). More slots: `$SlotId` in `Setup-ManagedMT5.ps1` and `New-MT5InstallInput`. After the first login works. - Medium
 - FXCM is down (2026-12-29 14:28 VN): its login server refuses connections. Look at `/api/v1/fxcm/history?symbol=EURUSD&timeframe=1m&limit=5&refresh=true`; if FXCM
   works again elsewhere (Trading Station) and the sidecar still cannot log in, test `www.fxcorporate.com` from the production computer. - Low

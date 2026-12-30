@@ -464,6 +464,11 @@ const en = {
   "execution.status.unsupported": "Unsupported",
   "execution.status.blocked": "Blocked",
   "execution.status.disconnected": "Disconnected",
+  "execution.loginError.refused": "The broker refused this login. Check the login number, the trading password (not the investor one) and the server name, then change the credentials.",
+  "execution.loginError.noAnswer": "MT5 got no answer from this server. Check that the server name is written exactly as the broker writes it. If it is, log in to that server once in the MT5 on the backend host, so that MT5 learns its address.",
+  "execution.loginError.demoOnly": "This is not a demo account. Only demo accounts can be connected.",
+  "execution.loginError.worker": "The MT5 worker on the backend host stopped or restarted. It connects again by itself.",
+  "execution.loginError.other": "MT5 did not get ready ({code}). If this stays, disconnect the account and connect it again.",
   "execution.connection.attachEa": "Attach the EA to add an account",
   "execution.connection.selectAccount": "Select an account",
   "execution.add.button": "Add",
@@ -1012,6 +1017,11 @@ const vi: TranslationTable = {
   "execution.status.unsupported": "Không được hỗ trợ",
   "execution.status.blocked": "Bị chặn",
   "execution.status.disconnected": "Đã ngắt kết nối",
+  "execution.loginError.refused": "Broker từ chối đăng nhập. Kiểm tra số tài khoản, mật khẩu giao dịch (không phải mật khẩu investor) và tên server, rồi đổi credential.",
+  "execution.loginError.noAnswer": "MT5 không nhận được trả lời từ server này. Kiểm tra tên server có đúng từng ký tự như broker ghi không. Nếu đúng, hãy đăng nhập server đó một lần trong MT5 trên máy chủ backend để MT5 biết địa chỉ.",
+  "execution.loginError.demoOnly": "Đây không phải tài khoản demo. Chỉ kết nối được tài khoản demo.",
+  "execution.loginError.worker": "Worker MT5 trên máy chủ backend vừa dừng hoặc khởi động lại. Nó sẽ tự kết nối lại.",
+  "execution.loginError.other": "MT5 chưa sẵn sàng ({code}). Nếu cứ như vậy, hãy ngắt kết nối tài khoản rồi kết nối lại.",
   "execution.connection.attachEa": "Gắn EA để thêm tài khoản",
   "execution.connection.selectAccount": "Chọn một tài khoản",
   "execution.add.button": "Thêm",
@@ -1128,6 +1138,20 @@ export type Translate = (
   key: TranslationKey,
   variables?: Record<string, string | number>,
 ) => string;
+
+const EXECUTION_LOGIN_ERROR_KEYS = {
+  MT5_LOGIN_FAILED: "execution.loginError.refused",
+  MT5_IPC_TIMEOUT: "execution.loginError.noAnswer",
+  MT5_DEMO_ACCOUNT_REQUIRED: "execution.loginError.demoOnly",
+  WORKER_HEARTBEAT_LOST: "execution.loginError.worker",
+  WORKER_SESSION_REPLACED: "execution.loginError.worker",
+} as const;
+
+/** The sentence that says why a managed MT5 account is not connected. */
+export const executionLoginErrorKey = (code: string) =>
+  code in EXECUTION_LOGIN_ERROR_KEYS
+    ? EXECUTION_LOGIN_ERROR_KEYS[code as keyof typeof EXECUTION_LOGIN_ERROR_KEYS]
+    : "execution.loginError.other";
 
 export const EXECUTION_STATUS_TRANSLATION_KEYS = {
   disabled: "execution.status.disabled",

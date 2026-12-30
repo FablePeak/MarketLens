@@ -17,7 +17,10 @@ import {
   usePlatformDialog,
 } from "@/components/ui/PlatformDialog";
 import { useI18n } from "@/hooks/useI18n";
-import { EXECUTION_STATUS_TRANSLATION_KEYS } from "@/i18n/localization";
+import {
+  EXECUTION_STATUS_TRANSLATION_KEYS,
+  executionLoginErrorKey,
+} from "@/i18n/localization";
 import {
   disconnectExecutionAccount,
   disconnectManagedMT5Account,
@@ -29,6 +32,7 @@ import {
 } from "@/services/api/resources/executionApi";
 import {
   applyExecutionAccountsAtom,
+  executionAccountsAtom,
   selectedExecutionAccountIdAtom,
 } from "@/store/executionRegistryStore";
 import { setExecutionModeAtom } from "@/store/mt5Store";
@@ -41,7 +45,7 @@ import { PropRiskGuardCard } from "./PropRiskGuardCard";
 type BusyAction = "disconnect" | "reconnect" | "remove" | null;
 
 export function ExecutionAccountManagementDialog({
-  account,
+  account: openedAccount,
   pairing,
   pairingFailed,
   pairingLoading,
@@ -64,6 +68,11 @@ export function ExecutionAccountManagementDialog({
   const pushToast = useSetAtom(pushToastAtom);
   const { requestConfirm, dialog } = usePlatformDialog();
   const { locale, t } = useI18n();
+  // The page opens this with the account as it was then; its status goes on changing.
+  const account =
+    useAtomValue(executionAccountsAtom).find(
+      (item) => item.id === openedAccount?.id,
+    ) ?? openedAccount;
   if (!account) return null;
 
   const managed = account.connectorKind === "windows_vm";
@@ -75,17 +84,21 @@ export function ExecutionAccountManagementDialog({
       account.status,
     );
 
-  const revision = () => {
-    if (!account.connectionRevision) {
-      throw new Error("missing managed connector revision");
-    }
-    return account.connectionRevision;
-  };
-
   const refreshAccounts = async () => {
     const next = await getExecutionAccounts();
     applyAccounts(next);
     return next;
+  };
+
+  // The backend refuses an older revision, and an account that tries to log in gets a new one at every step.
+  const revision = async () => {
+    const latest = (await refreshAccounts()).find(
+      (item) => item.id === account.id,
+    );
+    if (!latest?.connectionRevision) {
+      throw new Error("missing managed connector revision");
+    }
+    return latest.connectionRevision;
   };
 
   const disconnect = async () => {
@@ -110,7 +123,7 @@ export function ExecutionAccountManagementDialog({
     await withFinally(async () => {
       try {
         if (managed) {
-          await disconnectManagedMT5Account(account.id, revision());
+          await disconnectManagedMT5Account(account.id, await revision());
         } else {
           await disconnectExecutionAccount(account.id);
         }
@@ -136,7 +149,7 @@ export function ExecutionAccountManagementDialog({
     await withFinally(async () => {
       try {
         await reconnectManagedMT5Account(account.id, {
-          expectedRevision: revision(),
+          expectedRevision: await revision(),
         });
         await refreshAccounts();
         onClose();
@@ -170,7 +183,7 @@ export function ExecutionAccountManagementDialog({
     await withFinally(async () => {
       try {
         if (managed) {
-          await removeManagedMT5Account(account.id, revision());
+          await removeManagedMT5Account(account.id, await revision());
         } else {
           await removeExecutionAccount(account.id);
         }
@@ -245,6 +258,16 @@ export function ExecutionAccountManagementDialog({
                           : t("execution.manage.persistence.managed"),
                     })}
                   </p>
+                  {account.lastErrorCode && (
+                    <p
+                      role="status"
+                      className="mt-1 text-xs leading-[18px] text-bear"
+                    >
+                      {t(executionLoginErrorKey(account.lastErrorCode), {
+                        code: account.lastErrorCode,
+                      })}
+                    </p>
+                  )}
                 </div>
               </div>
             </section>

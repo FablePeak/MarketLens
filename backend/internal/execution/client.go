@@ -69,6 +69,7 @@ type Account struct {
 	EAVersion          string   `json:"eaVersion,omitempty"`
 	RequiredEAVersion  string   `json:"requiredEaVersion,omitempty"`
 	StatusReason       string   `json:"statusReason,omitempty"`
+	LastErrorCode      string   `json:"lastErrorCode,omitempty"`
 	ConnectorKind      string   `json:"connectorKind,omitempty"`
 	ConnectionRevision uint64   `json:"connectionRevision,omitempty"`
 	Persistence        string   `json:"persistence,omitempty"`
@@ -236,6 +237,7 @@ func (c *Client) ListAccounts(ctx context.Context, ownerID string) ([]Account, e
 				ConnectorKind:      "windows_vm",
 				ConnectionRevision: item.ConnectionRevision,
 				Persistence:        item.Persistence,
+				LastErrorCode:      item.LastErrorCode,
 			})
 		}
 	}

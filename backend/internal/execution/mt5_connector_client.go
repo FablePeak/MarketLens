@@ -16,6 +16,7 @@ type MT5ConnectorAccount struct {
 	ConnectionStatus   string `json:"connectionStatus"`
 	ConnectionRevision uint64 `json:"connectionRevision"`
 	UpdatedAtMS        int64  `json:"updatedAtMs"`
+	LastErrorCode      string `json:"lastErrorCode,omitempty"`
 	SecretRef          string `json:"secretRef,omitempty"`
 	PreviousSecretRef  string `json:"previousSecretRef,omitempty"`
 	Created            bool   `json:"created,omitempty"`

@@ -75,6 +75,21 @@ jobs:
     defaults:
       run:
         working-directory: backend/execution
+    # The gateway's SQL for managed MT5 accounts runs only against a real database.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: marketlens
+          POSTGRES_PASSWORD: marketlens
+          POSTGRES_DB: marketlens_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U marketlens -d marketlens_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -85,6 +100,17 @@ jobs:
           workspaces: backend/execution -> target
       - run: cargo fmt --all -- --check
       - run: cargo test --locked --workspace --all-targets
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - run: go run ./cmd/migrate up
+        working-directory: backend
+        env:
+          DATABASE_URL: postgres://marketlens:marketlens@localhost:5432/marketlens_ci?sslmode=disable
+      - run: cargo test --locked -p execution-gateway managed_database -- --ignored --test-threads=1
+        env:
+          MT5_MANAGED_TEST_DATABASE_URL: postgres://marketlens:marketlens@localhost:5432/marketlens_ci?sslmode=disable
 
   # Publishes the deployable Windows backend so the production host never needs a
   # Go or Rust toolchain.

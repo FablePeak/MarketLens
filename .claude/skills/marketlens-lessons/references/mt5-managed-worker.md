@@ -1,6 +1,6 @@
 # Managed MT5 worker, its EA and its PowerShell setup
 
-Measured with MT5 build 6333 and 6410 on Windows 10, 2026-12-30. No broker login was made for these.
+Measured with MT5 build 6333 and 6410 on Windows 10, 2026-12-30. No broker login has worked yet.
 
 ### Open a named pipe from MQL5 in binary mode
 - Symptom: the EA never paired. The worker wrote the token, `FileSize` was right or two bytes short, `FileReadString` returned "" with error 0.
@@ -91,3 +91,50 @@ Measured with MT5 build 6333 and 6410 on Windows 10, 2026-12-30. No broker login
 ### Start optional services after the website
 - Do: in `run-backend-production.ps1` the worker comes after the API's health checks, and its failure is reported at the end. Old services are already stopped at that point, so
   an exception before the API starts takes the site down. New task settings need `-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries`. Added: 2026-12-30.
+
+### Wait for MT5's own pipe before mt5.initialize
+- Symptom: the account's MT5 ran without the EA, or two MT5s ran and the login timed out.
+- Cause: `mt5.initialize(path)` starts a second MT5, without `/profile`, when the one just started has not yet opened `\\.\pipe\MT5.Terminal.<hash>` (about 2 s).
+- Do: start MT5, wait for a new `MT5.Terminal.*` pipe, then call `initialize` with the same path. Test it with a server name that does not exist: no broker is contacted.
+- Where: `phase1_adapter.py` `_start_terminal`, `test_phase1_adapter.py`. Added: 2026-12-30.
+
+### MT5 reaches only servers in its servers.dat
+- Symptom: `mt5.login` ends in `-10005 IPC timeout`; the journal has no line about the login or the network.
+- Cause: the list of a new MT5 knows few brokers (33 KB against 666 KB of a used one). For an unknown server MT5 opens no connection and logs nothing. The file is encrypted, so it
+  cannot be searched for a name; `common.ini` `[Common] Server=` tells where that MT5 logged in last.
+- Do: copy the list of an MT5 that has logged in to the server, else the largest, while the slot's MT5 is closed.
+- Where: `process.rs` `learn_broker_servers`. Added: 2026-12-30.
+
+### Expect a suffix on the broker's symbols
+- Symptom: with a broker that has `EURUSDm`, no snapshot and no EA: the EA's chart names a symbol that the server does not have.
+- Do: resolve the plain name after the login, when the symbol list has stopped growing, and reopen MT5 with the chart on that name.
+- Where: `phase1_adapter.py` `_broker_symbols`, `_reopen_on_symbol`. Added: 2026-12-30.
+
+### Test the worker with one slot
+- Symptom: every synchronization failed with `MANAGED_WORKER_ACTOR_BATCH_REQUIRED`; all tests used two slots or a fake driver.
+- Cause: "more than one slot" chose the batch path, but the slot actors take only batches.
+- Do: ask the driver (`takes_batches`), and test the capacity that production has.
+- Where: `managed.rs`, test `a_host_with_one_slot_keeps_its_lease_during_a_login_and_then_synchronizes`. Added: 2026-12-30.
+
+### Renew leases while a command runs
+- Cause: leases last 45 s and the worker has one main thread; a login may take 90 s, and the gateway refuses results without a lease.
+- Do: `execute_while_alive`. The pairing token's pipe must outlive the login as well. Added: 2026-12-30.
+
+### A stop needs somebody who answers it
+- Symptom: Disconnect left the account "Degraded" for ever.
+- Cause: the stop command is queued only for an active lease, and the sweep skipped accounts with a requested disconnect.
+- Do: the gateway's sweep sets `disconnected` when no active lease is left. A second click with the current revision must succeed.
+- Where: `mt5_vm_control.rs` `expire_stale_state`, test `managed_database_refused_logins_and_lost_workers_do_not_hold_an_account`. Added: 2026-12-30.
+
+### Report the reason of every failed command
+- Symptom: the web said only "Degraded", `worker.log` only "worker starting"; it took MT5's journal to find anything.
+- Do: `failed_command_code` writes the code to stderr (`worker.log`), the gateway keeps `last_error_code` until the account synchronizes, the web shows a sentence for it.
+  New codes of the adapter go into `adapter_error_class` and, if the user can do something about them, into `EXECUTION_LOGIN_ERROR_KEYS`. Added: 2026-12-30.
+
+### Do not repeat a refused login
+- Cause: every other failure is tried again when its lease ends; brokers lock accounts after repeated wrong passwords.
+- Do: `login_needs_its_owner` releases the lease and leaves the account degraded until its credentials change. Added: 2026-12-30.
+
+### SQL of the gateway is checked in CI only
+- There is no PostgreSQL on the dev computer. The tests `managed_database_*` are ignored locally and run in the CI job `execution-rust`. Wait for that job before asking for a deploy.
+  Added: 2026-12-30.
