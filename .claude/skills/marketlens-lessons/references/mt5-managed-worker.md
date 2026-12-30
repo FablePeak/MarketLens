@@ -137,4 +137,5 @@ Measured with MT5 build 6333 and 6410 on Windows 10, 2026-12-30. No broker login
 
 ### SQL of the gateway is checked in CI only
 - There is no PostgreSQL on the dev computer. The tests `managed_database_*` are ignored locally and run in the CI job `execution-rust`. Wait for that job before asking for a deploy.
+- They share one database: an account that another test left queued is placed on your worker as well. Give the worker room for it and pick commands by `account_id`.
   Added: 2026-12-30.

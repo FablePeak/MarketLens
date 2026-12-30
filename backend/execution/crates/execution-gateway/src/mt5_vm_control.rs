@@ -2937,7 +2937,8 @@ mod tests {
                 agent_version: "1.0.0".into(),
                 image_version: "test".into(),
                 runtime_version,
-                capacity: 1,
+                // Accounts that other tests left queued take a place on this worker too.
+                capacity: MT5_VM_MAX_SCHEDULED_TERMINALS,
                 region: "test-region".into(),
                 capabilities: ["installed_slots".to_owned(), "bare_metal".to_owned()]
                     .into_iter()
@@ -2984,7 +2985,11 @@ mod tests {
             )
             .await
             .expect("poll the login");
-            let command = polled.commands.first().expect("a login command");
+            let command = polled
+                .commands
+                .iter()
+                .find(|command| command.account_id == account_id)
+                .expect("a login command");
             for ack in [WorkerCommandAckKind::Received, WorkerCommandAckKind::Failed] {
                 let _ = worker_ack(
                     State(state.clone()),
