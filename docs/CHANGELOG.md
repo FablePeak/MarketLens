@@ -4,6 +4,16 @@ All notable changes to the MarketLens. Dates are UTC.
 
 ## [Unreleased]
 
+### Fix - Managed MT5 accounts can trade every symbol and show their balance (2026-12-30)
+
+- EA 1.28: in an MT5 run by the worker it shows every symbol that can be traded (up to 640) in the Market Watch. Before, the web refused symbols that were not there ("MT5 symbol info missing").
+- EA 1.28: every symbol gets a new price within 10 s. Before, 32 symbols were sent every 10 s, and the gateway refuses a stop loss order on a price older than 15 s. Zero is no longer sent as a price.
+- The web shows mode, currency, balance and equity of a managed account instead of $0.00; the mobile page no longer shows a return of -100% for MT5. A Demo account is
+  labelled "Demo" instead of "Live", and an unknown free margin is "—" instead of $0.00.
+- The activity log keeps the reason of a rejected order, and EA 1.28 passes on MT5's own words ("Not enough money") when MT5 or the broker refuses one.
+- Files Modified: `MarketLensExecutionEA.mq5` and its release files, `execution-gateway/src/{mt5_vm_connections,mt5_vm_control}.rs`, `internal/execution/{client,mt5_connector_client}.go`,
+  `useExecutionRegistry.ts`, `TradeWorkspace.tsx`, `MobileTradeScreen.tsx`, `eaDistribution.ts` and their tests.
+
 ### Fix - A managed MT5 account gets from "Synchronizing" to "Ready" (2026-12-30)
 
 - The report of a login no longer raises the account's revision. That locked the EA out, whose token and session carry the revision of the login.

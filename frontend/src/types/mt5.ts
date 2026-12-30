@@ -21,7 +21,8 @@ export interface Mt5AccountSnapshot {
   balance: number;
   equity: number;
   margin: number;
-  freeMargin: number;
+  /** Missing while the backend does not report it. */
+  freeMargin?: number;
   marginLevel?: number;
   leverage: number;
   tradeAllowed: boolean;

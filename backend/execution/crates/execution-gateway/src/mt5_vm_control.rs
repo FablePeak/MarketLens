@@ -2960,6 +2960,16 @@ mod tests {
                     .expect("report the command");
             }
         };
+        let listed = || async {
+            let accounts = crate::mt5_vm_connections::list_accounts_for_test(
+                state.clone(),
+                MANAGED_DATABASE_ADMIN_TOKEN,
+                owner_id.to_string(),
+            )
+            .await
+            .expect("list the owner's accounts");
+            accounts[0].clone()
+        };
         let status = || async {
             sqlx_core::query::query(
                 "SELECT connection_status FROM execution_mt5_vm_accounts WHERE account_id = $1",
@@ -2973,6 +2983,7 @@ mod tests {
         };
 
         scheduler_tick(&state).await.expect("place the account");
+        assert_eq!(None, listed().await.get("balance"));
         let login = next_command(WorkerCommandKind::ProvisionAccount).await;
         report(&login, WorkerCommandAckKind::Received).await;
         let token = login
@@ -3086,6 +3097,18 @@ mod tests {
         .await
         .expect("the EA reports a ready account");
         assert_eq!("ready", status().await);
+        // The web shows what the broker says, not an account without money.
+        let account = listed().await;
+        assert_eq!(
+            json!(["demo", "USD", "10000", "10000", "1.26"]),
+            json!([
+                account["mode"],
+                account["currency"],
+                account["balance"],
+                account["equity"],
+                account["eaVersion"]
+            ])
+        );
     }
 
     #[tokio::test]

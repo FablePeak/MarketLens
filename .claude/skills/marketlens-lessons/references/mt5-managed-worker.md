@@ -1,6 +1,6 @@
 # Managed MT5 worker, its EA and its PowerShell setup
 
-Measured with MT5 build 6333 and 6410 on Windows 10, 2026-12-30. A real broker login has worked; no account has been seen "Ready" yet.
+Measured with MT5 build 6333 and 6410 on Windows 10, 2026-12-30. A real broker login got "Ready" and its orders were filled.
 
 ### Open a named pipe from MQL5 in binary mode
 - Symptom: the EA never paired. The worker wrote the token, `FileSize` was right or two bytes short, `FileReadString` returned "" with error 0.
@@ -172,3 +172,21 @@ Measured with MT5 build 6333 and 6410 on Windows 10, 2026-12-30. A real broker l
 - Do: raise the revision only for a new lease, a request of the user or an ended login; `execution_advance_mt5_managed_readiness` raises both together.
 - A test that hands out something production never hands out (here a second token after the login) hides such a fault: let the test live on what the real flow gives.
 - Where: `mt5_vm_control.rs` `apply_terminal_ack`, test `managed_database_an_account_gets_ready_with_the_ea_session_of_its_login`. Added: 2026-12-30.
+
+### An MT5 without a user has an almost empty Market Watch
+- Symptom: the account was Ready, but the web said "MT5 symbol info missing" for `AUDJPYm`; the account's list had 91 symbols, nearly all with USD.
+- Cause: `SymbolsTotal(true)` counts the Market Watch only. A user fills it by hand; in the worker's MT5 it holds the broker's defaults and the symbols MT5 adds for conversions.
+- Do: `SymbolSelect` every symbol that can be traded, again in every cycle, because the broker's list arrives in parts. A symbol shown a moment ago has a zero price: do not send it.
+- Where: `MarketLensExecutionEA.mq5` `ShowTradableSymbols` (1.28), `test_managed_bootstrap.py`. Added: 2026-12-30.
+
+### Send every price faster than the gateway lets it age
+- Symptom, from the code: a market order with a stop loss is refused about half of the time with 91 symbols ("entry or fresh reference price is required").
+- Cause: 32 symbols went out every 10 s, so 91 symbols needed 30 s, and `MAX_QUOTE_AGE` is 15 s.
+- Do: plan the whole cycle, not the batch: the batches are spread over 10 s, counted from the start of the cycle. The contract test compares EA and gateway numbers; keep it when one of them changes.
+- Where: `MarketLensExecutionEA.mq5` `InstrumentBatchIsDue`, `main.rs` `MAX_QUOTE_AGE`, test `test_every_symbol_has_a_price_the_gateway_still_accepts`. Added: 2026-12-30.
+
+### A deploy that changes only the gateway does not restart the worker
+- Symptom: the fix was on production, the account still stood on "Synchronizing" with the same `connection_revision`.
+- Cause: with an unchanged agent, adapter, EA and launcher the installer answers `ADOPTED`; the login goes on, and an EA token comes only with a new login.
+- Do: compare `connection_revision` before and after; if it did not move, disconnect and reconnect the account on the web.
+- Where: `tools/Install-ProductionManagedWorker.ps1`. Added: 2026-12-30.

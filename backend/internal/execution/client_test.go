@@ -88,7 +88,7 @@ func TestListAccountsAddsManagedConnectorOnlyAfterBackendCapabilityIsEnabled(t *
 		w.Header().Set("Content-Type", "application/json")
 		if request.URL.Path == "/v1/admin/mt5-vm/accounts" {
 			managedCalls++
-			_, _ = w.Write([]byte(`[{"accountId":"mt5vm-account","label":"Managed demo","server":"Broker-Demo","maskedLoginSuffix":"5678","persistence":"managed","connectionStatus":"ready","connectionRevision":4,"updatedAtMs":123},{"accountId":"mt5vm-refused","label":"Refused demo","server":"Broker-Demo","persistence":"managed","connectionStatus":"degraded","connectionRevision":5,"updatedAtMs":124,"lastErrorCode":"MT5_LOGIN_FAILED"}]`))
+			_, _ = w.Write([]byte(`[{"accountId":"mt5vm-account","label":"Managed demo","server":"Broker-Demo","maskedLoginSuffix":"5678","persistence":"managed","connectionStatus":"ready","connectionRevision":4,"updatedAtMs":123,"mode":"demo","currency":"USD","balance":"5000.25","equity":"4990.50","eaVersion":"1.27"},{"accountId":"mt5vm-refused","label":"Refused demo","server":"Broker-Demo","persistence":"managed","connectionStatus":"degraded","connectionRevision":5,"updatedAtMs":124,"lastErrorCode":"MT5_LOGIN_FAILED"}]`))
 			return
 		}
 		_, _ = w.Write([]byte(`[]`))
@@ -110,6 +110,14 @@ func TestListAccountsAddsManagedConnectorOnlyAfterBackendCapabilityIsEnabled(t *
 	}
 	if accounts[0].ExternalAccountRef != "••••5678" || !accounts[0].TradeAllowed || accounts[0].ConnectorKind != "windows_vm" {
 		t.Fatalf("unexpected managed projection: %+v", accounts[0])
+	}
+	if accounts[0].Mode != "demo" || accounts[0].Currency != "USD" || accounts[0].EAVersion != "1.27" ||
+		accounts[0].Balance == nil || *accounts[0].Balance != 5000.25 ||
+		accounts[0].Equity == nil || *accounts[0].Equity != 4990.50 {
+		t.Fatalf("the broker's numbers are missing: %+v", accounts[0])
+	}
+	if accounts[1].Mode != "unknown" || accounts[1].Balance != nil || accounts[1].Equity != nil {
+		t.Fatalf("numbers for an account that never connected: %+v", accounts[1])
 	}
 	if accounts[0].LastErrorCode != "" || accounts[1].LastErrorCode != "MT5_LOGIN_FAILED" || accounts[1].TradeAllowed {
 		t.Fatalf("unexpected login error: %+v", accounts)

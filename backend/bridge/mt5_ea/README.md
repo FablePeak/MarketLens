@@ -46,7 +46,10 @@ available:
    should appear within about ten seconds after a healthy reconnect.
 
 Version 1.26 is required by the current gateway; managed slots need 1.27, because 1.26 cannot
-read its pairing token from the worker's named pipe. It retains in-place
+read its pairing token from the worker's named pipe. Version 1.28 sends every symbol of the
+Market Watch once in 10 seconds (the gateway refuses a stop loss order on a price older than 15
+seconds), and in a managed slot it adds all tradable symbols to the Market Watch, up to 640.
+In your own MT5 only the symbols you show in the Market Watch can be traded. The EA retains in-place
 pending-order entry/SL/TP modification, independent upload retry lanes,
 enriched trade-transaction telemetry, atomic complete portfolio evidence, and
 the optional broker margin cap. It also supports the one-time, exact-PID named

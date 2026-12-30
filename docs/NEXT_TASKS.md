@@ -4,8 +4,12 @@ Last updated: 2026-12-30.
 
 ## Immediate (P0)
 
-- Managed MT5 worker (2026-12-30), user: on the production host run `git pull`, then `.\run-backend-production.ps1`, then look at the Demo account on the web: it logs in by itself. It would be the
-  first account that gets Ready (the last one logged in and stayed on "Synchronizing", fixed since); the account's row on the web and `C:\ProgramData\MarketLens\mt5\worker\logs\worker.log` say why if it does not become Ready. - Low
+- Managed MT5 worker (2026-12-30), user: on the production host run `git pull`, then `.\run-backend-production.ps1` (EA 1.28, the account logs in again). Check that the web shows the
+  balance, then place 0.01 lot `AUDJPYm` with a stop loss on the Demo account. - Low
+- MT5 accounts (2026-12-30): pass free margin, margin and leverage from the EA to the web; it shows "—" for them, for users' own MT5s too. - Low
+- Managed MT5 and a deploy that changes only the gateway (2026-12-30): the worker keeps running with its login. That is right as long as the old session stays valid; if an account hangs after
+  such a deploy, disconnect and reconnect it on the web. - Low
+- Brokers with more than 640 symbols (2026-12-30): a managed account offers the first 640 of the broker's list. The web could ask for the symbol of the chart instead. - Medium
 - Managed MT5 account that stays on "Synchronizing" (2026-12-30): nothing says why, because only the EA knows. The gateway could name what is missing (EA not paired, trading not allowed,
   a partial snapshot) after some minutes. - Low
 - Managed MT5 worker: only one account at a time (one slot). More slots: `$SlotId` in `Setup-ManagedMT5.ps1` and `New-MT5InstallInput`. After the first login works. - Medium

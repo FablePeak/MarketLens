@@ -4,6 +4,8 @@ Last updated: 2026-12-30.
 
 ## Limitations
 
+- Managed MT5 accounts (2026-12-30) offer at most 640 symbols, the first of the broker's list: every symbol needs a new price within 15 s. MT5 orders without a stop loss are rejected by the
+  gateway's default policy; the web has no setting for it.
 - Simulator (2026-12-30): paper positions live in the page. While it is closed, or during a Replay, stops and targets are not watched;
   afterwards only prices from then on count (and the bar on screen for the chart's symbol).
 - FXCM outages (2026-12-29): all FXCM symbols depend on FXCM's demo login server. While it is down charts show their last bars with "No live data, retrying",

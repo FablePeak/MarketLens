@@ -21,6 +21,12 @@ type MT5ConnectorAccount struct {
 	PreviousSecretRef  string `json:"previousSecretRef,omitempty"`
 	Created            bool   `json:"created,omitempty"`
 	Ready              bool   `json:"ready,omitempty"`
+	// What the account's EA last reported; empty until it has paired for the first time.
+	Mode      string      `json:"mode,omitempty"`
+	Currency  string      `json:"currency,omitempty"`
+	Balance   json.Number `json:"balance,omitempty"`
+	Equity    json.Number `json:"equity,omitempty"`
+	EAVersion string      `json:"eaVersion,omitempty"`
 }
 
 type MT5ConnectorReserveRequest struct {

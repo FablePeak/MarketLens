@@ -1,10 +1,10 @@
-﻿{
-    "schemaVersion":  2,
-    "fileName":  "MarketLensExecutionEA.ex5",
-    "eaVersion":  "1.27",
-    "compilerVersion":  "5.0.0.6333",
-    "compilerSha256":  "6DEBDB9A3FBA0B3AF9B7930046D4AE652BCA78245A36080A584243083F50E21C",
-    "compilerSignerSubject":  "CN=MetaQuotes Ltd., O=MetaQuotes Ltd., S=Lemesos, C=CY",
-    "sourceSha256":  "C8081DE1DDBC578D2B241D85C33F7195B122ADC5956A7B31B3460D6F6854B2D8",
-    "binarySha256":  "58BA42CAE9D9C2A7760D6766250C025A136AA0412AF8867A0BE087092D6F1B2F"
+{
+  "schemaVersion": 2,
+  "fileName": "MarketLensExecutionEA.ex5",
+  "eaVersion": "1.28",
+  "compilerVersion": "5.0.0.6333",
+  "compilerSha256": "6DEBDB9A3FBA0B3AF9B7930046D4AE652BCA78245A36080A584243083F50E21C",
+  "compilerSignerSubject": "CN=MetaQuotes Ltd., O=MetaQuotes Ltd., S=Lemesos, C=CY",
+  "sourceSha256": "F4DF3A322B3831ED3FB16C68F6E19242F251DDEB091B658D9564E825865EDE06",
+  "binarySha256": "F197A58DFCB434CF4F2006C2FD907799C754237D8CA670E301753A558EF83094"
 }

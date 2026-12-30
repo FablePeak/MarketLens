@@ -288,6 +288,21 @@ struct AccountView {
     created: bool,
     #[serde(skip_serializing_if = "is_false")]
     ready: bool,
+    #[serde(flatten)]
+    broker: Option<BrokerView>,
+}
+
+/// What the account's EA last reported. Missing until it has paired for the first time.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BrokerView {
+    mode: String,
+    currency: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    balance: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    equity: Option<String>,
+    ea_version: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -310,7 +325,9 @@ const ACCOUNT_VIEW_SQL: &str = r#"
            registry.secret_ref, vm.pending_secret_ref, vm.worker_id,
            vm.identity_fingerprint,
            vm.lease_generation, vm.removal_requested_at,
-           vm.disconnect_requested_revision, vm.last_error_code
+           vm.disconnect_requested_revision, vm.last_error_code,
+           registry.mode, registry.currency, registry.balance::text AS balance,
+           registry.equity::text AS equity, registry.metadata ->> 'eaVersion' AS ea_version
     FROM execution_mt5_vm_accounts vm
     JOIN execution_accounts registry
       ON registry.user_id = vm.user_id AND registry.id = vm.account_id
@@ -356,7 +373,22 @@ fn decode_account(row: &PgRow) -> Result<AccountView, ApiError> {
             .map_err(|error| ApiError::database("decode pending MT5 secret reference", error))?,
         created: false,
         ready: false,
+        broker: decode_broker(row)
+            .map_err(|error| ApiError::database("decode MT5 broker account", error))?,
     })
+}
+
+fn decode_broker(row: &PgRow) -> Result<Option<BrokerView>, sqlx_core::Error> {
+    let Some(ea_version) = row.try_get("ea_version")? else {
+        return Ok(None);
+    };
+    Ok(Some(BrokerView {
+        mode: row.try_get("mode")?,
+        currency: row.try_get("currency")?,
+        balance: row.try_get("balance")?,
+        equity: row.try_get("equity")?,
+        ea_version,
+    }))
 }
 
 async fn audit(
@@ -733,6 +765,7 @@ async fn reserve_account(
                     previous_secret_ref: (!ready).then_some(previous_secret_ref).flatten(),
                     created: false,
                     ready,
+                    broker: None,
                 }),
             ));
         }
@@ -845,6 +878,7 @@ async fn reserve_account(
             previous_secret_ref,
             created,
             ready: false,
+            broker: None,
         }),
     ))
 }
@@ -1010,6 +1044,7 @@ async fn activate_account(
         previous_secret_ref: None,
         created: false,
         ready: false,
+        broker: None,
     }))
 }
 
@@ -1691,6 +1726,31 @@ pub(super) async fn consume_credential_grant_for_test(
     )
     .await?;
     Ok((view.secret_ref, view.persistence))
+}
+
+#[cfg(test)]
+pub(super) async fn list_accounts_for_test(
+    state: GatewayState,
+    admin_token: &str,
+    owner_id: String,
+) -> Result<Value, ApiError> {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-execution-admin-token",
+        admin_token
+            .parse()
+            .expect("test admin token is a valid header"),
+    );
+    let Json(accounts) = list_accounts(
+        State(state),
+        headers,
+        Query(AccountQuery {
+            owner_id,
+            account_id: None,
+        }),
+    )
+    .await?;
+    Ok(json!(accounts))
 }
 
 #[cfg(test)]

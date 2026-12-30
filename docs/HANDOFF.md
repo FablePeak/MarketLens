@@ -2,17 +2,35 @@
 
 Last updated: 2026-12-30.
 
-## A managed MT5 account stayed on "Synchronizing"; fixed, waits for a deploy (2026-12-30)
+## The first managed MT5 account trades; symbols, prices and balance need one more deploy (2026-12-30)
+
+With `a0728a24` on production the account got "Ready" 10 seconds after its login (seen on the web, 18:24). The first orders failed, later ones were filled.
+
+- **Next, by the user, on the production host**: `git pull`, `.\run-backend-production.ps1`. EA 1.28 is new, so the worker is installed again and logs in again. Then look at the balance and
+  try a small `AUDJPYm` order with a stop loss on the web.
+- `AUDJPYm`: "MT5 symbol info missing". The EA reports the symbols of the Market Watch, and nobody fills the Market Watch of an MT5 that the worker runs (91 symbols, without AUDJPY).
+  The EA of a managed account now shows every symbol that can be traded, up to 640.
+- An order with a stop loss needs a price younger than 15 s, but the EA sent 32 symbols every 10 s: with 91 symbols each one was too old half of the time. This also concerned users'
+  own MT5s with more than 32 symbols. EA 1.28 sends every symbol once in 10 s.
+- `EURUSDm` 0.05 was rejected by the gateway although it had a stop loss, by the user's word; the old price above is the likely reason, it was not read. The activity log now keeps the
+  reason (page only).
+- Orders work: at 18:33 the broker filled `EURUSDm` 200 lots with stop loss and take profit and took a pending order of 0.05; the web shows both. The same 200 lots had been refused two minutes
+  earlier by MT5's own check, for a reason nobody saw. EA 1.28 passes on what MT5 says instead of "OrderCheck failed before broker submission".
+- The web showed $0.00 and a return of -100%: the API did not pass on what the EA reports. It now passes mode, currency, balance, equity and EA version; the mobile page shows no return for MT5.
+  Free margin, margin level and leverage are not passed on yet: the page shows "—" (free margin said $0.00). The account's label says "Demo", not "Live".
+- **Not checked**: EA 1.28 in a running MT5 (compiled without warnings, its timing calculated only).
+
+## A managed MT5 account stayed on "Synchronizing"; fixed and deployed (2026-12-30)
 
 After the deploy of `264f90cf` the account logged in and then stood on "Synchronizing" (seen on the web for more than 7 minutes, no new line in `worker.log`).
 
-- **Next, by the user, on the production host**: `git pull`, `.\run-backend-production.ps1`. The worker logs in again by itself; the account should say "Ready" after 2 to 3 minutes.
+- Deployed by the user with `a0728a24`. The worker had not changed, so the script left it running with its old login; "Disconnect terminal" and "Reconnect with stored credentials"
+  on the web gave the account a new one, and it got "Ready".
 - Cause, from the code: the gateway raised the account's revision when the worker reported the login. The EA's pairing token and session carry the revision of the login, so every request
   of the EA was refused from then on, and a token comes only with a login. No managed account could ever get Ready. The revision now stays (bare metal), as it already did for the
   synchronization.
 - The database test had hidden it: it gave the EA a second token after the login. A new test takes the way of a real login, with the EA pairing just before and just after the report.
 - If it still stands on "Synchronizing": the EA's lines are in MT5's Experts log of the slot (`MarketLensExecutionEA: ...`). `worker.log` does not know about the EA.
-- **Not checked**: Ready with a real broker account.
 
 ## A managed MT5 account stuck on MANAGED_WORKER_LEASE_CONFLICT; fixed and deployed (2026-12-30)
 

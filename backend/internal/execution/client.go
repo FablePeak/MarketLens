@@ -222,6 +222,10 @@ func (c *Client) ListAccounts(ctx context.Context, ownerID string) ([]Account, e
 			return nil, err
 		}
 		for _, item := range managed {
+			mode := item.Mode
+			if mode == "" {
+				mode = "unknown"
+			}
 			accounts = append(accounts, Account{
 				ID:                 item.AccountID,
 				Label:              item.Label,
@@ -229,9 +233,12 @@ func (c *Client) ListAccounts(ctx context.Context, ownerID string) ([]Account, e
 				BrokerCode:         "mt5",
 				ExternalAccountRef: maskedLogin(item.MaskedLoginSuffix),
 				Server:             item.Server,
-				Mode:               "unknown",
+				Mode:               mode,
 				Status:             item.ConnectionStatus,
-				Currency:           "",
+				Currency:           item.Currency,
+				Balance:            numberPointer(item.Balance),
+				Equity:             numberPointer(item.Equity),
+				EAVersion:          item.EAVersion,
 				TradeAllowed:       item.ConnectionStatus == "ready",
 				UpdatedAt:          item.UpdatedAtMS,
 				ConnectorKind:      "windows_vm",

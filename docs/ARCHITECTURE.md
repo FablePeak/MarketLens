@@ -528,9 +528,11 @@ MT5 EA (per account) --HTTPS /execution-ea--> Go relay --loopback--> Rust EA lis
 web form -> Go (password -> Windows Credential Manager) -> Rust gateway: provision_account
 Scheduled Task "MarketLens MT5 Worker" -> launcher -> mt5-vm-agent --managed-worker   (polls 8791, takes the one-time grant from 8080)
   -> phase1_adapter.py -> terminal64.exe /profile:<slot> (own MT5 in C:\ProgramData\MarketLens\mt5\slot-01), login
-  -> pairing token over the named pipe marketlens-slot-01 -> EA 1.27 -> POST /v1/ea/sessions on 8790
+  -> pairing token over the named pipe marketlens-slot-01 -> EA 1.28 -> POST /v1/ea/sessions on 8790
 ```
 
+- The EA of a managed account shows all tradable symbols (up to 640) in its Market Watch and sends each one, specification and price, once in 10 s in batches of 64. The gateway takes a
+  market order with a stop loss only on a price younger than 15 s.
 - One slot, so one managed account at a time; Demo accounts only.
 - Before each login the worker copies the best `servers.dat` (broker addresses, no accounts) of the MT5s on the host to the slot. During a login a second thread renews the leases.
 - A failed login is stored as `last_error_code`, goes to `worker.log` and to the web as `lastErrorCode`. `MT5_LOGIN_FAILED` and `MT5_DEMO_ACCOUNT_REQUIRED` wait for the user;

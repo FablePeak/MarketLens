@@ -1,19 +1,21 @@
 from __future__ import annotations
 
 import pathlib
+import re
 import unittest
 
 
 SOURCE = pathlib.Path(__file__).with_name("MarketLensExecutionEA.mq5")
 PUBLISHER = pathlib.Path(__file__).with_name("Publish-MarketLensExecutionEA.ps1")
+GATEWAY = pathlib.Path(__file__).parents[2] / "execution/crates/execution-gateway/src/main.rs"
 
 
 class ManagedEaBootstrapContractTests(unittest.TestCase):
     def test_release_version_distinguishes_named_pipe_capable_ea(self) -> None:
         source = SOURCE.read_text(encoding="utf-8")
 
-        self.assertIn('#property version   "1.27"', source)
-        self.assertIn('const string EA_VERSION = "1.27";', source)
+        self.assertIn('#property version   "1.28"', source)
+        self.assertIn('const string EA_VERSION = "1.28";', source)
 
     def test_ea_reads_a_one_time_pairing_token_from_a_named_pipe(self) -> None:
         source = SOURCE.read_text(encoding="utf-8")
@@ -43,6 +45,39 @@ class ManagedEaBootstrapContractTests(unittest.TestCase):
             '\\"gatewayOrigin\\":\\"%s\\"',
             source,
         )
+
+    def test_every_symbol_has_a_price_the_gateway_still_accepts(self) -> None:
+        source = SOURCE.read_text(encoding="utf-8")
+        gateway = GATEWAY.read_text(encoding="utf-8")
+
+        def number(pattern: str, text: str) -> int:
+            match = re.search(pattern, text)
+            assert match is not None, pattern
+            return int(match.group(1))
+
+        batch = number(r"MAX_INSTRUMENTS_PER_BATCH = (\d+);", source)
+        cycle_ms = number(r"INSTRUMENT_CYCLE_MS = (\d+);", source)
+        symbols = number(r"MAX_MANAGED_SYMBOLS = (\d+);", source)
+        poll_ms = number(r"PollIntervalMs\s+= (\d+);", source)
+        quote_age_s = number(r"MAX_QUOTE_AGE: Duration = Duration::from_secs\((\d+)\)", gateway)
+
+        self.assertLessEqual(batch, number(r"batch\.instruments\.len\(\) > (\d+)", gateway))
+        self.assertLessEqual(cycle_ms + 2 * poll_ms, quote_age_s * 1000)
+        # One batch per timer event, so the batches of a cycle must fit into it.
+        self.assertLess(symbols / batch * poll_ms, cycle_ms)
+
+    def test_only_a_managed_mt5_gets_symbols_added_to_its_market_watch(self) -> None:
+        source = SOURCE.read_text(encoding="utf-8")
+
+        self.assertEqual(2, source.count("ShowTradableSymbols()"))
+        self.assertIn('if(BootstrapPipe != "")\n         ShowTradableSymbols();', source)
+
+    def test_a_refused_order_says_what_mt5_said(self) -> None:
+        source = SOURCE.read_text(encoding="utf-8")
+
+        self.assertEqual(2, source.count('RefusalText("Not sent", check_error, check.comment)'))
+        self.assertNotIn("OrderCheck failed", source)
+        self.assertNotIn("OrderSend failed", source)
 
     def test_managed_bootstrap_does_not_add_a_secret_file_or_shell_boundary(self) -> None:
         source = SOURCE.read_text(encoding="utf-8")

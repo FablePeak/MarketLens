@@ -110,7 +110,10 @@ export function MobileTradeScreen() {
       ? mt5Positions.reduce((sum, item) => sum + item.profit, 0)
       : simulatorOpen.reduce((sum, item) => sum + item.unrealizedPnl, 0);
   const baseline = replayMode ? replay.account?.startingEquity ?? starting : starting;
-  const returnPct = baseline ? ((activeEquity - baseline) / baseline) * 100 : 0;
+  // MT5 does not say what the account started with, and the simulator's start is not it.
+  const returnPct = executionMode === "mt5"
+    ? undefined
+    : baseline ? ((activeEquity - baseline) / baseline) * 100 : 0;
 
   const resetAccount = () => {
     void requestConfirm({
@@ -137,7 +140,7 @@ export function MobileTradeScreen() {
   return <section className="mobile-screen mobile-trade-screen">
     <header className="mobile-screen-header"><div><small>EXECUTION</small><h1>Trade desk</h1></div><div className="mobile-equity"><small>Equity</small><strong>{fmtMoney(activeEquity)}</strong></div></header>
     <div className="mobile-execution-bar"><ExecutionModeSwitch />{executionMode === "mt5" && <ExecutionConnectionStatus />}</div>
-    <div className="mobile-kpi-row mobile-kpi-row--trade"><div><small>Open positions</small><strong>{openCount}</strong></div><div><small>Open P/L</small><strong className={pnl >= 0 ? "text-bull" : "text-bear"}>{fmtMoney(pnl)}</strong></div><div><small>Return</small><strong className={returnPct >= 0 ? "text-bull" : "text-bear"}>{returnPct >= 0 ? "+" : ""}{returnPct.toFixed(2)}%</strong></div></div>
+    <div className="mobile-kpi-row mobile-kpi-row--trade"><div><small>Open positions</small><strong>{openCount}</strong></div><div><small>Open P/L</small><strong className={pnl >= 0 ? "text-bull" : "text-bear"}>{fmtMoney(pnl)}</strong></div><div><small>Return</small><strong className={returnPct == null ? undefined : returnPct >= 0 ? "text-bull" : "text-bear"}>{returnPct == null ? "—" : `${returnPct >= 0 ? "+" : ""}${returnPct.toFixed(2)}%`}</strong></div></div>
     <div className="mobile-trade-account-actions">
       <button
         type="button"

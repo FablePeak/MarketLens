@@ -246,14 +246,22 @@ export function TradeWorkspace() {
                 <span
                   className={cn(
                     "shrink-0 rounded-sm px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide",
-                    liveMode
+                    liveMode && mt5Account?.mode !== "demo"
                       ? "bg-bear/15 text-bear"
                       : replayMode
                         ? "bg-choch/15 text-choch"
                         : "bg-brand/15 text-brand",
                   )}
                 >
-                  {liveMode ? "Live" : replayMode ? "Replay" : "Paper"}
+                  {liveMode
+                    ? mt5Account?.mode === "demo"
+                      ? "Demo"
+                      : mt5Account?.mode === "live"
+                        ? "Live"
+                        : "MT5"
+                    : replayMode
+                      ? "Replay"
+                      : "Paper"}
                 </span>
               </div>
               <div className="mt-0.5 truncate text-xs text-ink-faint">

@@ -216,7 +216,6 @@ export function useExecutionRegistry() {
       balance: selected.balance ?? 0,
       equity: selected.equity ?? 0,
       margin: 0,
-      freeMargin: 0,
       leverage: 0,
       tradeAllowed: connected && selected.tradeAllowed,
       updatedAt,
@@ -654,6 +653,9 @@ export function useExecutionRegistry() {
             const accountName = (accountId: string) =>
               accounts.find((account) => account.id === accountId)?.label ??
               accountId;
+            const rejections = rejected.map(
+              (target) => `${accountName(target.accountId)}: ${target.message}`,
+            );
             store.set(mt5PendingCommandsAtom, (commands) =>
               commands.map((command) =>
                 command.id === order.clientOrderId
@@ -668,7 +670,11 @@ export function useExecutionRegistry() {
               level: rejected.length > 0 ? "warn" : "info",
               direction: "gateway",
               type: "order.route",
-              message: `${queued.length} queued, ${waiting.length} waiting, ${rejected.length} rejected`,
+              // The toast is gone after a few seconds; the log keeps the reason.
+              message: [
+                `${queued.length} queued, ${waiting.length} waiting, ${rejected.length} rejected`,
+                ...rejections,
+              ].join(" · "),
               requestId: order.clientOrderId,
               clientOrderId: order.clientOrderId,
             });
@@ -695,10 +701,7 @@ export function useExecutionRegistry() {
                     (target) =>
                       `${accountName(target.accountId)}: open MT5 before ${new Date(target.expiresAtMs).toLocaleTimeString()}`,
                   ),
-                  ...rejected.map(
-                    (target) =>
-                      `${accountName(target.accountId)}: ${target.message}`,
-                  ),
+                  ...rejections,
                 ].join(" · "),
                 variant: accepted > 0 ? "warn" : "error",
               });

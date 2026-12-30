@@ -1,5 +1,5 @@
 #property copyright "MarketLens"
-#property version   "1.27"
+#property version   "1.28"
 #property strict
 #property description "Broker-neutral MT5 execution agent for the Rust execution gateway."
 
@@ -11,10 +11,14 @@ input int    HttpTimeoutMs    = 5000;
 input long   MagicNumber      = 26072026;
 
 const int PROTOCOL_VERSION = 1;
-const string EA_VERSION = "1.27";
+const string EA_VERSION = "1.28";
 const int MAX_BUFFERED_EVENTS = 128;
 const int MAX_JOURNAL_COMMANDS = 4096;
-const int MAX_INSTRUMENTS_PER_HEARTBEAT = 32;
+const int MAX_INSTRUMENTS_PER_BATCH = 64;   // The gateway's limit.
+// The gateway refuses a price older than 15 s, so every symbol goes out once per cycle.
+const int INSTRUMENT_CYCLE_MS = 10000;
+// Ten batches per cycle: one a second.
+const int MAX_MANAGED_SYMBOLS = 640;
 
 string g_session_token = "";
 string g_account_id = "";
@@ -42,7 +46,7 @@ int g_instrument_failure_count = 0;
 ulong g_next_portfolio_retry_at = 0;
 ulong g_next_event_retry_at = 0;
 ulong g_next_instrument_retry_at = 0;
-ulong g_last_instrument_snapshot_at = 0;
+ulong g_instrument_cycle_started_at = 0;   // 0: the next cycle is due now.
 ulong g_transaction_sequence = 0;
 
 int OnInit()
@@ -182,8 +186,7 @@ void OnTimer()
    else if(monotonic_now - g_last_snapshot_at >= 10000 &&
            monotonic_now >= g_next_portfolio_retry_at)
       FlushPortfolioSnapshot();
-   if(monotonic_now - g_last_instrument_snapshot_at >= 10000 &&
-      monotonic_now >= g_next_instrument_retry_at)
+   if(InstrumentBatchIsDue(monotonic_now))
       FlushInstrumentSnapshots();
    g_request_in_flight = false;
 }
@@ -705,10 +708,10 @@ void ExecutePlaceCommand(const string command)
    ResetLastError();
    if(!OrderCheck(request, check))
    {
-      ulong check_error = (ulong)GetLastError();
-      RecordCommandState(command_id, "rejected", 0, 0, check_error,
-                         "OrderCheck failed before broker submission");
-      BufferRejected(command_id, check_error, "OrderCheck failed before broker submission");
+      ulong check_error = check.retcode > 0 ? check.retcode : (ulong)GetLastError();
+      string check_message = RefusalText("Not sent", check_error, check.comment);
+      RecordCommandState(command_id, "rejected", 0, 0, check_error, check_message);
+      BufferRejected(command_id, check_error, check_message);
       return;
    }
 
@@ -725,9 +728,9 @@ void ExecutePlaceCommand(const string command)
    if(!OrderSend(request, result))
    {
       RecordCommandState(command_id, "rejected", result.order, result.deal,
-                         result.retcode, "OrderSend failed before broker acceptance");
+                         result.retcode, RefusalText("Refused by the broker", result.retcode, result.comment));
       BufferRejected(command_id, result.retcode,
-                     "OrderSend failed before broker acceptance");
+                     RefusalText("Refused by the broker", result.retcode, result.comment));
       return;
    }
 
@@ -874,11 +877,10 @@ void SubmitDirectCommand(const string command_id, MqlTradeRequest &request)
    ResetLastError();
    if(!OrderCheck(request, check))
    {
-      ulong check_error = (ulong)GetLastError();
-      RecordCommandState(command_id, "rejected", 0, 0, check_error,
-                         "OrderCheck failed before broker submission");
-      BufferRejected(command_id, check_error,
-                     "OrderCheck failed before broker submission");
+      ulong check_error = check.retcode > 0 ? check.retcode : (ulong)GetLastError();
+      string check_message = RefusalText("Not sent", check_error, check.comment);
+      RecordCommandState(command_id, "rejected", 0, 0, check_error, check_message);
+      BufferRejected(command_id, check_error, check_message);
       return;
    }
    if(!RecordCommandState(command_id, "submitting", 0, 0, 0,
@@ -891,9 +893,9 @@ void SubmitDirectCommand(const string command_id, MqlTradeRequest &request)
    if(!OrderSend(request, result))
    {
       RecordCommandState(command_id, "rejected", result.order, result.deal,
-                         result.retcode, "OrderSend failed before broker acceptance");
+                         result.retcode, RefusalText("Refused by the broker", result.retcode, result.comment));
       BufferRejected(command_id, result.retcode,
-                     "OrderSend failed before broker acceptance");
+                     RefusalText("Refused by the broker", result.retcode, result.comment));
       return;
    }
    if(result.retcode != TRADE_RETCODE_DONE &&
@@ -1209,10 +1211,56 @@ void FlushBufferedEventsWithPortfolio()
    g_next_event_retry_at = 0;
 }
 
+// The batches of a cycle are spread evenly over it, counted from its start, so that
+// late timer events do not add up.
+bool InstrumentBatchIsDue(const ulong now)
+{
+   if(now < g_next_instrument_retry_at)
+      return false;
+   if(g_instrument_cycle_started_at == 0)
+      return true;
+   ulong elapsed = now - g_instrument_cycle_started_at;
+   int total = SymbolsTotal(true);
+   if(g_instrument_cursor >= total)
+      return elapsed >= (ulong)INSTRUMENT_CYCLE_MS;
+   int batches = (total + MAX_INSTRUMENTS_PER_BATCH - 1) / MAX_INSTRUMENTS_PER_BATCH;
+   int batch = g_instrument_cursor / MAX_INSTRUMENTS_PER_BATCH;
+   return elapsed >= (ulong)(INSTRUMENT_CYCLE_MS * batch / batches);
+}
+
+// Nobody adds symbols to the Market Watch of an MT5 that the worker runs, and only
+// symbols shown there have prices.
+void ShowTradableSymbols()
+{
+   int shown = SymbolsTotal(true);
+   int total = SymbolsTotal(false);
+   for(int index = 0; index < total && shown < MAX_MANAGED_SYMBOLS; index++)
+   {
+      string symbol = SymbolName(index, false);
+      if(symbol == "" || SymbolInfoInteger(symbol, SYMBOL_SELECT) != 0)
+         continue;
+      ENUM_SYMBOL_TRADE_MODE mode =
+         (ENUM_SYMBOL_TRADE_MODE)SymbolInfoInteger(symbol, SYMBOL_TRADE_MODE);
+      if(mode == SYMBOL_TRADE_MODE_DISABLED || mode == SYMBOL_TRADE_MODE_CLOSEONLY)
+         continue;
+      if(SymbolSelect(symbol, true))
+         shown++;
+   }
+}
+
 void FlushInstrumentSnapshots()
 {
+   if(g_instrument_cycle_started_at == 0 || g_instrument_cursor >= SymbolsTotal(true))
+   {
+      // The broker's symbols arrive in parts after the first login.
+      if(BootstrapPipe != "")
+         ShowTradableSymbols();
+      g_instrument_cursor = 0;
+      g_instrument_cycle_started_at = GetTickCount64();
+   }
+   int next = MathMin(g_instrument_cursor + MAX_INSTRUMENTS_PER_BATCH, SymbolsTotal(true));
    int status = PostEventBatch(
-      "instrument sync", InstrumentSnapshotsJson(), "[]", "[]",
+      "instrument sync", InstrumentSnapshotsJson(g_instrument_cursor, next), "[]", "[]",
       false, "[]");
    if(status == 401)
       return;
@@ -1223,7 +1271,7 @@ void FlushInstrumentSnapshots()
          GetTickCount64() + RetryDelayMs(g_instrument_failure_count);
       return;
    }
-   g_last_instrument_snapshot_at = GetTickCount64();
+   g_instrument_cursor = next;
    g_instrument_failure_count = 0;
    g_next_instrument_retry_at = 0;
 }
@@ -1334,17 +1382,12 @@ string PendingOrderSnapshotsJson()
    return output;
 }
 
-string InstrumentSnapshotsJson()
+string InstrumentSnapshotsJson(const int first, const int end)
 {
-   int total = SymbolsTotal(true);
-   if(total <= 0)
-      return "[]";
-   int take = MathMin(total, MAX_INSTRUMENTS_PER_HEARTBEAT);
    string output = "[";
    int appended = 0;
-   for(int offset = 0; offset < take; offset++)
+   for(int index = first; index < end; index++)
    {
-      int index = (g_instrument_cursor + offset) % total;
       string symbol = SymbolName(index, true);
       double quantity_step = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
       double min_quantity = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
@@ -1357,7 +1400,8 @@ string InstrumentSnapshotsJson()
          continue;
 
       MqlTick tick = {};
-      bool has_tick = SymbolInfoTick(symbol, tick);
+      // A symbol shown a moment ago has no price yet; zero is not a price.
+      bool has_tick = SymbolInfoTick(symbol, tick) && tick.bid > 0;
       double tick_value = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
       if(tick_value <= 0)
          tick_value = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
@@ -1374,7 +1418,7 @@ string InstrumentSnapshotsJson()
          ? "\"" + DecimalText(min_stop_distance) + "\""
          : "null";
       string bid_json =
-         has_tick && tick.bid >= 0 ? "\"" + DecimalText(tick.bid) + "\"" : "null";
+         has_tick ? "\"" + DecimalText(tick.bid) + "\"" : "null";
       string ask_json =
          has_tick && tick.ask >= tick.bid
          ? "\"" + DecimalText(tick.ask) + "\""
@@ -1398,7 +1442,6 @@ string InstrumentSnapshotsJson()
       appended++;
    }
    output += "]";
-   g_instrument_cursor = (g_instrument_cursor + take) % total;
    return output;
 }
 
@@ -1500,6 +1543,20 @@ void BufferEvent(const string event_json)
    }
    ArrayResize(g_events, size + 1);
    g_events[size] = event_json;
+}
+
+// What MT5 says itself, such as "Not enough money"; its code when it says nothing.
+string RefusalText(const string outcome, const ulong code, const string comment)
+{
+   string reason = comment;
+   StringReplace(reason, "\t", " ");
+   StringReplace(reason, "\r", " ");
+   StringReplace(reason, "\n", " ");
+   StringTrimLeft(reason);
+   StringTrimRight(reason);
+   if(reason == "")
+      reason = "MT5 gave no reason";
+   return StringFormat("%s: %s (%I64u)", outcome, reason, code);
 }
 
 void BufferRejected(const string command_id, const ulong retcode,
@@ -1790,7 +1847,7 @@ void ResetSession(const string reason)
    g_next_event_retry_at = 0;
    g_next_instrument_retry_at = 0;
    g_last_snapshot_at = 0;
-   g_last_instrument_snapshot_at = 0;
+   g_instrument_cycle_started_at = 0;
    FileDelete(SessionCacheFile(), 0);
 }
 
