@@ -1,6 +1,18 @@
 # Handoff
 
-Last updated: 2026-12-30.
+Last updated: 2026-12-31.
+
+## The simulator buys at the ask, also when it closes a short; on production, page only (2026-12-31)
+
+- Decided by the user; commit `b4f3fe47`. Before, every paper order was filled and closed at the bid, although the Buy button showed the ask, so a paper trade cost no spread.
+- At the ask now: a market Buy, buy limit and buy stop orders, and for a short its close by hand, stop loss, take profit and open P/L. Sells and the exits of a long stay at the bid.
+- Candles are bids, so `tradeStore.ts` adds the spread of the symbol's last quote (`buyPrice`). A feed without bid and ask, or with both the same (Binance), changes nothing.
+- A new order shows the lost spread at once. The size in the ticket is calculated from the ask, for a planned short from the bid. The header stays the bid, as on the chart.
+- Shorts that were already open are judged by the ask from now on. Closed trades and the journal are not recalculated.
+- Unchanged: Replay fills at its own price, MT5 orders.
+- Tests: three in `simPositions.test.ts`, seen failing first; `tradeTicketPrice.spec.ts` buys at the ask and loses only the spread on a long and a short.
+- **Not checked**: an order on the real site.
+- Found on the way, older than this change, given to a session of its own: prices of the current bar from before the entry also stop an order (`NEXT_TASKS.md`).
 
 ## The price of the simulator's order ticket stood still on the Trade page; fixed, on production (2026-12-30)
 

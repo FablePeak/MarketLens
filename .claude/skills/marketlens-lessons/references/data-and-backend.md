@@ -11,7 +11,7 @@
 - Cause: `setTradeMarketAtom` ran every position against the candle of `chartStore.candlesAtom`, which belongs to the symbol on screen and is only written while
   `ChartArea` is mounted (the Trade workspace unmounts it).
 - Do: whatever outlives the chart (positions, alerts) subscribes to its own symbols (`followPositionQuotes`, `useAlertEngine`), compares resolved ids
-  (`resolveMarketSymbolId`) and ignores quotes that are not live (`isLiveAlertQuote`). Use the bid, as candles do (`quoteMark`).
+  (`resolveMarketSymbolId`) and ignores quotes that are not live (`isLiveAlertQuote`). Candles are bids (`quoteMark`); a buy pays the ask (lesson below).
 - Where: `store/tradeStore.ts`, `store/positionQuotes.ts`, `tests/browser/simulatorSymbolSwitch.spec.ts`. Added: 2026-12-30.
 
 ### Choose between a quote and the chart's candle by which came last, and show the price that fills
@@ -22,6 +22,13 @@
   an order gets come from one function (`latestMark`, for components `tradePriceAtom`). In a test let the quotes go on without a chart, then stop them for 3 minutes
   (`LivingMarket.advance(180, { quotes: false })`).
 - Where: `store/tradeStore.ts`, `tests/browser/tradeTicketPrice.spec.ts`, `tests/trade/simPositions.test.ts`. Added: 2026-12-30.
+
+### Buy at the ask and sell at the bid everywhere a paper position meets a price
+- Symptom: paper trades cost no spread; the Buy button showed the ask and the order was filled at the bid.
+- Cause: one price (`quoteMark`, the bid) served entries, closes, open P/L, stops, targets and pending orders of both sides.
+- Do: ask for a price with its side (`latestMark(get, symbol, side)`, `tradePriceAtom(symbol, side)`); a short closes with a buy. Candles are bids: judge a buy by the same candle plus the
+  spread of the last quote (`buyPrice`). Change all places together, or the shown P/L is not what a close gives. Round the sum: 1.00001 + 1.00002 - 1.00001 is 1.0000199999999997.
+- Where: `store/tradeStore.ts`, `tests/trade/simPositions.test.ts` (a spread of 2 on whole numbers shows which side was used), `tests/browser/tradeTicketPrice.spec.ts`. Added: 2026-12-31.
 
 ### Test saved state by opening a second page, not by looking at the first
 - Symptom: a layout saved with "Save as" looked right until sign-out or F5, then the chart had no

@@ -4,6 +4,11 @@ All notable changes to the MarketLens. Dates are UTC.
 
 ## [Unreleased]
 
+### Change - The simulator buys at the ask (2026-12-31)
+
+- Buy orders are filled at the ask, and a short is closed, stopped and valued at the ask. Before, all of it happened at the bid and a paper trade cost no spread.
+- Files Modified: `tradeStore.ts`, `OrderTicket.tsx`, `simPositions.test.ts`, `tradeTicketPrice.spec.ts`.
+
 ### Fix - The simulator's order ticket follows the market without a chart (2026-12-30)
 
 - On the Trade page the ticket's header and size stood still at the chart's last candle. They now show the price an order gets.
