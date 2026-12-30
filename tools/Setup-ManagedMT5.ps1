@@ -413,7 +413,9 @@ function Invoke-ManagedMT5Setup {
   }
   Install-MT5SlotProbe -InstallRoot $installRoot -StateRoot $stateRoot -GatewayOrigin $GatewayOrigin
 
-  Write-SetupStep 'Allowing this MT5 to call the gateway (an MT5 window opens and closes by itself)'
+  Write-SetupStep 'Allowing this MT5 to call the gateway'
+  Write-Host '    An MT5 window opens and closes by itself, twice. Do not type or click in it, and do NOT log in there:' -ForegroundColor Yellow
+  Write-Host '    you log in on the web after this script has finished.' -ForegroundColor Yellow
   $report = Enable-MT5SlotGatewayAccess -TerminalPath $terminal -StateRoot $stateRoot -GatewayOrigin $GatewayOrigin
   Write-Host "    MT5 build $($report.build) reached the gateway; algo trading is allowed." -ForegroundColor Green
 
@@ -438,7 +440,7 @@ function Invoke-ManagedMT5Setup {
   }
   Write-SetupStep 'Restarting the backend with the worker'
   & (Join-Path $script:SetupRepoRoot 'run-backend-production.ps1')
-  Write-Host 'Managed MT5 is on. Connect a demo account on the web: Trade > add account > login, password, server.' -ForegroundColor Green
+  Write-Host 'Managed MT5 is on. Now log in, on the web and not in MT5: Trade > Add > Connect through the backend (demo account).' -ForegroundColor Green
 }
 
 if ($MyInvocation.InvocationName -ne '.') { Invoke-ManagedMT5Setup }

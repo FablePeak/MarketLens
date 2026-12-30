@@ -15,7 +15,8 @@ No administrator is needed. It can be run again at any time. What it does:
 
 1. Copies the program files of the market-data MT5 (`MT5_TERMINAL_PATH`) to `C:\ProgramData\MarketLens\mt5\slot-01`. The market-data MT5 itself is
    only read. It must not be older than the build the EA was compiled with; if it is, the setup says so.
-2. Allows that MT5 to call `http://127.0.0.1:8790` and allows algo trading. An MT5 window opens and closes by itself. A small probe EA then calls the
+2. Allows that MT5 to call `http://127.0.0.1:8790` and allows algo trading. An MT5 window opens and closes by itself, twice.
+   **Nobody logs in there**, and a click in it can disturb the setup; if that happened, run the setup again. A small probe EA then calls the
    gateway for real; without its answer the setup stops and says what to do by hand.
 3. Writes `bootstrap.token`, `managed-worker-install-input.json` and the `EXECUTION_MT5_*` worker keys in `backend\.env`.
 4. Runs `run-backend-production.ps1`, which builds and installs the worker as the Scheduled Task "MarketLens MT5 Worker" and starts it.

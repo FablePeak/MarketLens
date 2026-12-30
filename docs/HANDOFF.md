@@ -8,6 +8,8 @@ User: turn the managed MT5 worker on again and finish it. Code is done and pushe
 
 - **Next, by the user, on the production host**, signed in as the backend's Windows user, backend up: `git pull`, then `.\tools\Setup-ManagedMT5.ps1`. No administrator needed.
   After "Managed MT5 is on": web, Trade, Add, "Connect through the backend", type login, master password and server of a **Demo** account. Live is refused by design.
+- 2026-12-30, user: tried to log in in the MT5 window of the setup, which closed. That window is only the setup's check; the script now says so. How that run ended is not
+  known (it was not on the dev computer); a click in the window can disturb it, then run the setup again.
 - What was broken (it could never have worked): EA files went to `Terminal\MQL5` instead of `Terminal\<id>\MQL5`; the production wrapper only made dry runs; a second install
   needed an administrator; EA 1.26 read nothing from the pairing pipe (text mode); an old EA session hid the pairing; files MT5 rewrites were pinned by hash; with a
   downloaded update MT5 ended itself and asked for administrator rights.
