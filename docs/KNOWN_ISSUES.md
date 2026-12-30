@@ -7,7 +7,10 @@ Last updated: 2026-12-30.
 - Managed MT5 accounts (2026-12-30) offer at most 640 symbols, the first of the broker's list: every symbol needs a new price within 15 s. MT5 orders without a stop loss are rejected by the
   gateway's default policy; the web has no setting for it.
 - Simulator (2026-12-30): paper positions live in the page. While it is closed, or during a Replay, stops and targets are not watched;
-  afterwards only prices from then on count (and the bar on screen for the chart's symbol).
+  afterwards only prices from then on count, and the bar on screen for the chart's symbol if it opened after the order. A bar that is partly older than the order does not say when it made its
+  high and low (2026-12-31), so its range is ignored: a stop reached in it meanwhile is noticed only when the price gets there again.
+- Simulator (2026-12-31): a high or low that the live stream missed comes with the chart's next read (every 3 s on 1m to 5m, up to a minute on 1D). One made just before an order can therefore
+  still count for it. On 1W and 1M, read every 5 minutes, such a high or low counts only when the bar changes within a minute after a read. Prices of the live stream always count.
 - FXCM outages (2026-12-29): all FXCM symbols depend on FXCM's demo login server. While it is down charts show their last bars with "No live data, retrying",
   symbols nobody opened before are empty, and alerts on FXCM symbols get no new prices meanwhile.
 - Symbol details (2026-12-22): volume is the feed's: ticks on MT5 and FXCM. TradingView's 30 day average for FXCM is

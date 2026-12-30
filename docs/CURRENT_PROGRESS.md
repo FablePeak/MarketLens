@@ -11,6 +11,7 @@ MT5 worker installed on the production host, its first Demo account is Ready, of
 
 ## Completed features
 
+- Simulator entry bar (2026-12-31): a paper order is filled, stopped and targeted only by prices after it; of the bar it was placed in, only what the bar adds afterwards counts. Page only.
 - Simulator spread (2026-12-31): buys, and the exits and open P/L of a short, use the ask; sells and the exits of a long the bid. On production.
 - Simulator order ticket (2026-12-30): on the Trade page the header, the size and the price of orders and closes follow the symbol's shared quote, also in a quiet market. On production.
 - Managed MT5 orders (2026-12-30): EA 1.28 reports every symbol that can be traded with a price younger than 15 s; the web shows balance, equity and why an order was rejected.

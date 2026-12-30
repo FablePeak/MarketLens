@@ -23,6 +23,15 @@
   (`LivingMarket.advance(180, { quotes: false })`).
 - Where: `store/tradeStore.ts`, `tests/browser/tradeTicketPrice.spec.ts`, `tests/trade/simPositions.test.ts`. Added: 2026-12-30.
 
+### Judge an order by what the running bar gains after it, never by the bar's high and low
+- Symptom: a paper Buy was stopped at once by a low its bar had made before the order; a filled buy stop likewise by the low before the fill.
+- Cause: a candle's time is when its bar opened. Its high and low have no time of their own, and an update brings all of them again.
+- Do: `pricesSince` compares the bar with its last update (`seenBarAtom`) and counts the difference, only for orders that were there at that update (`openTime <= asOf`, both times of quotes).
+  A gain is not always new: a stored window painted when the chart comes back gets older prices with its first read. Mark it (`outdated`, from `windowIsComplete`) and compare with nothing.
+  Never use a bar's opening as the time of an order or a fill: a shorter interval then has "later" bars that are older.
+- In a test let the low come while the page shows no chart, order, then go back to the chart (`simulatorEntryBar.spec.ts`).
+- Where: `services/tradeEngine.ts`, `store/tradeStore.ts`, `hooks/useTradeRuntime.ts`, `tests/trade/simPositions.test.ts`. Added: 2026-12-31.
+
 ### Buy at the ask and sell at the bid everywhere a paper position meets a price
 - Symptom: paper trades cost no spread; the Buy button showed the ask and the order was filled at the bid.
 - Cause: one price (`quoteMark`, the bid) served entries, closes, open P/L, stops, targets and pending orders of both sides.

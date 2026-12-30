@@ -4,8 +4,6 @@ Last updated: 2026-12-31.
 
 ## Immediate (P0)
 
-- Simulator (2026-12-31, started in a session of its own): the high and low of the chart's current bar also judge an order placed later in that bar. A Buy at 100 with its stop at 95 is closed
-  at once when the bar had been at 90 before the order (reproduced in Node with `setTradeMarketAtom`). Only prices after the entry may count. - Medium
 - Simulator (2026-12-30): the line under pending orders says "as replay reveals price" outside of a Replay too, with the time of the chart's last candle. - Low
 - Managed MT5 installer (2026-12-30): it compares the adapter only, not `phase4_snapshots.py`, which the adapter loads. After a deploy that changes only that file, the worker
   keeps the old code until its next login. - Low

@@ -4,6 +4,13 @@ All notable changes to the MarketLens. Dates are UTC.
 
 ## [Unreleased]
 
+### Fix - A paper order is judged only by prices after it (2026-12-31)
+
+- The high and low that the running bar made before an order no longer fill, stop or target it. What the bar adds afterwards counts, and later bars count in full.
+- A pending order is no longer stopped by the low its bar made before the fill.
+- Fills and closes carry the time of the last quote instead of the opening of the bar.
+- Files Modified: `tradeEngine.ts`, `tradeStore.ts`, `useTradeRuntime.ts`, `windowFreshness.ts`, `simPositions.test.ts`, `simulatorEntryBar.spec.ts`.
+
 ### Change - The simulator buys at the ask (2026-12-31)
 
 - Buy orders are filled at the ask, and a short is closed, stopped and valued at the ask. Before, all of it happened at the bid and a paper trade cost no spread.

@@ -2,6 +2,21 @@
 
 Last updated: 2026-12-31.
 
+## The bar an order was placed in no longer judges it by earlier prices; page only (2026-12-31)
+
+- Commit `4c093f37`. Before: a paper Buy at 100 with its stop at 95 was closed at once when the running bar had been at 90 before the order. The same held for targets, shorts and pending orders.
+- Now, in `pricesSince` (`tradeEngine.ts`): a bar that opened after the order counts in full, as before. Of an older bar only the price now counts, and what the bar gains on the chart after the
+  order: a new high, a new low, a changed close.
+- `tradeStore.ts` keeps the chart's bar as last seen, with the market time of that moment (`seenBarAtom`). An order counts a gain only if it was there at that moment. No new store or subscription.
+- Coming back to the chart from the Trade page: the stored bar misses prices, and its first read brings them, maybe older than the order. `useTradeRuntime` marks such a bar as `outdated`
+  (`windowIsComplete`: read from the broker within the last minute).
+- Found on the way and fixed: a pending order that filled in a running bar was stopped by the low this bar made before the fill; the time of an order priced by the chart's candle was the opening
+  of its bar, so after a pick of a shorter interval bars from before the order counted in full; an order for a symbol without any price took the time of another symbol's bar.
+- Fill and close times are now the time of the last quote, not the opening of the bar.
+- Unchanged: the ask for buys and the exits of a short, Replay, MT5 orders. Limits: `KNOWN_ISSUES.md`.
+- Tests: eight in `simPositions.test.ts` (seven seen failing first, one guards bars that opened later) and `simulatorEntryBar.spec.ts`, which also fails without the `outdated` mark.
+- **Not checked**: an order on the real site.
+
 ## The simulator buys at the ask, also when it closes a short; on production, page only (2026-12-31)
 
 - Decided by the user; commit `b4f3fe47`. Before, every paper order was filled and closed at the bid, although the Buy button showed the ask, so a paper trade cost no spread.
@@ -12,7 +27,7 @@ Last updated: 2026-12-31.
 - Unchanged: Replay fills at its own price, MT5 orders.
 - Tests: three in `simPositions.test.ts`, seen failing first; `tradeTicketPrice.spec.ts` buys at the ask and loses only the spread on a long and a short.
 - **Not checked**: an order on the real site.
-- Found on the way, older than this change, given to a session of its own: prices of the current bar from before the entry also stop an order (`NEXT_TASKS.md`).
+- Found on the way, older than this change: prices of the current bar from before the entry also stopped an order. Fixed, see above.
 
 ## The price of the simulator's order ticket stood still on the Trade page; fixed, on production (2026-12-30)
 
