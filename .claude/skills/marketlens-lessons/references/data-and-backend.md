@@ -14,6 +14,15 @@
   (`resolveMarketSymbolId`) and ignores quotes that are not live (`isLiveAlertQuote`). Use the bid, as candles do (`quoteMark`).
 - Where: `store/tradeStore.ts`, `store/positionQuotes.ts`, `tests/browser/simulatorSymbolSwitch.spec.ts`. Added: 2026-12-30.
 
+### Choose between a quote and the chart's candle by which came last, and show the price that fills
+- Symptom: on the Trade page the ticket's header stood still for minutes; after 2 minutes without a tick an order was filled at the same old candle.
+- Cause: the header read `priceAtom` (written only by a mounted chart) while orders used another rule; that rule called a quote older than 2 minutes worse than any candle,
+  also one from before the quote.
+- Do: "not live" does not mean "older than the candle". Keep the quote's time at the moment the candle was written (`quoteTimeAtCandleAtom`) and compare. What the user sees and what
+  an order gets come from one function (`latestMark`, for components `tradePriceAtom`). In a test let the quotes go on without a chart, then stop them for 3 minutes
+  (`LivingMarket.advance(180, { quotes: false })`).
+- Where: `store/tradeStore.ts`, `tests/browser/tradeTicketPrice.spec.ts`, `tests/trade/simPositions.test.ts`. Added: 2026-12-30.
+
 ### Test saved state by opening a second page, not by looking at the first
 - Symptom: a layout saved with "Save as" looked right until sign-out or F5, then the chart had no
   indicators, on every device.

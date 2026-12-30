@@ -4,6 +4,12 @@ All notable changes to the MarketLens. Dates are UTC.
 
 ## [Unreleased]
 
+### Fix - The simulator's order ticket follows the market without a chart (2026-12-30)
+
+- On the Trade page the ticket's header and size stood still at the chart's last candle. They now show the price an order gets.
+- Orders and closing by hand no longer go back to that candle when the market is quiet for more than 2 minutes.
+- Files Modified: `tradeStore.ts`, `OrderTicket.tsx`, `simPositions.test.ts`, `tradeTicketPrice.spec.ts`, `livingMarket.ts`.
+
 ### Fix - A closed MT5 trade stays closed on the chart (2026-12-30)
 
 - The position drawing of a closed trade went back to "PENDING" with the next read of the account. It stays "CLOSED".

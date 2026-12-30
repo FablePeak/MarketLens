@@ -4,6 +4,8 @@ Last updated: 2026-12-30.
 
 ## Immediate (P0)
 
+- Simulator (2026-12-30): a Buy is filled at the bid while its button shows the ask, so a paper trade costs no spread. Decide whether it should buy at the ask, and close a short there. - Medium
+- Simulator (2026-12-30): the line under pending orders says "as replay reveals price" outside of a Replay too, with the time of the chart's last candle. - Low
 - Managed MT5 installer (2026-12-30): it compares the adapter only, not `phase4_snapshots.py`, which the adapter loads. After a deploy that changes only that file, the worker
   keeps the old code until its next login. - Low
 - Position drawing of an MT5 order that was filled and closed while no page was open (2026-12-30): it still says "PENDING". The outcome's deal id says that it was filled. - Low

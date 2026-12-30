@@ -2,6 +2,17 @@
 
 Last updated: 2026-12-30.
 
+## The price of the simulator's order ticket stood still on the Trade page; fixed, on production (2026-12-30)
+
+- Seen on production: the big price in the ticket's header stayed at 105.158 for minutes while Sell/Buy and the tab title followed the market. Page only, commit `53104485`.
+- Cause: the header and the shown size read `priceAtom`, the last candle of the chart, and the Trade page has no chart.
+- A second fault, found with the test: an order or a close took a live quote first, but with no tick for 2 minutes it went back to that old candle, although a later quote was there.
+- Now `latestMark` takes a live quote, else what came last: the quote or the chart's candle. The ticket shows the same price (`tradePriceAtom`). No new store and no new subscription.
+- Unchanged: Replay keeps its own price; MT5 orders use bid and ask as before (without any quote they still fall back to `priceAtom`).
+- Not proven: that the paper order seen on production (entry 105.164) was filled at a frozen price. Its entry was not the frozen 105.158 either.
+- Tests: `tradeTicketPrice.spec.ts` (desktop and phone) and one in `simPositions.test.ts`; both faults were seen failing first.
+- On production (EURUSDm, anonymous, real prices): header, Sell and tab title were equal in 10 of 10 readings over 135 s. **Not checked**: an order on the real site.
+
 ## The label of a closed MT5 trade on the chart went back to "PENDING"; fixed, page only (2026-12-30)
 
 - Seen on production: the broker had no position and no order any more, the position drawing still said "PENDING #<ticket>".
@@ -139,7 +150,7 @@ User: a BTCUSDT candle closes a EURUSD paper position; fix. Older than the re-re
 - Now `advancePositionsAtom` touches the positions of one symbol only. `followPositionQuotes` (`store/positionQuotes.ts`, started by `useTradeRuntime`) subscribes to the
   symbols of open and pending positions and feeds their live quotes; the chart's candles still add their high and low for its symbol.
 - The Trade workspace takes the chart off the page, so candles stop there: positions used to stand still, now their quotes go on.
-- `latestMark` (orders, closing by hand): live quote, else the chart's candle, else the last quote; none: a toast and no trade. Quotes older than 2 min fill nothing.
+- `latestMark` (orders, closing by hand): live quote, else what came last, the quote or the chart's candle; none: a toast and no trade. Quotes older than 2 min trigger no stop, target or pending order.
 - Tests: `tests/browser/simulatorSymbolSwitch.spec.ts` and four in `simPositions.test.ts`; the browser spec loses the position on the old code.
 - On production (7e511d80, 2026-12-30, anonymous, real prices): a BTCUSDT.P position with its stop at 20,000 stayed open on the chart of gold (3,556), its P/L went on there and in
   the Trade workspace, and it closed at its own price. The new spec passes there too.
