@@ -1,5 +1,5 @@
 "use client";
-import { atom, getDefaultStore, type Getter } from "jotai";
+import { atom, getDefaultStore, type Atom, type Getter } from "jotai";
 import { useAtomValue } from "jotai";
 import { useMemo } from "react";
 import type { Candle, MarketQuote, OrderPrefill, OrderRequest, Position } from "@/types";
@@ -40,6 +40,8 @@ export const simMutationVersionAtom = atom(0);
 export const priceAtom = atom(0);
 export const timeAtom = atom(0);
 export const tradeSymbolAtom = atom("");
+/** Time (ms) of the symbol's quote when the chart gave its last candle. */
+const quoteTimeAtCandleAtom = atom(0);
 const orderPrefillVersionAtom = atom(0);
 export type OrderPrefillState = OrderPrefill & { version: number };
 export const orderPrefillAtom = atom<OrderPrefillState | null>(null);
@@ -99,9 +101,9 @@ export function quoteMark(quote: MarketQuote | undefined): number | null {
 }
 
 /**
- * The latest price of a symbol: its live quote, else the chart's candle when it
- * shows the symbol, else the last quote there was (a closed market). The Trade
- * workspace takes the chart off the page, so its candle can be an old one.
+ * The latest price of a symbol: its live quote, else what came last, the quote
+ * or the candle of a chart with this symbol. The Trade page takes the chart off
+ * the page: its candle stands still there, and a quiet market has no live quote.
  */
 function latestMark(get: Getter, symbol: string): { price: number; time: number } | null {
   const market = positionMarket(symbol);
@@ -111,10 +113,22 @@ function latestMark(get: Getter, symbol: string): { price: number; time: number 
     ? { price, time: Math.floor(quote.timestamp / 1000) }
     : null;
   if (quote && quoted && isLiveAlertQuote(quote.timestamp, Date.now())) return quoted;
-  if (get(priceAtom) > 0 && market === positionMarket(get(tradeSymbolAtom))) {
-    return { price: get(priceAtom), time: get(timeAtom) };
-  }
-  return quoted;
+  if (get(priceAtom) <= 0 || market !== positionMarket(get(tradeSymbolAtom))) return quoted;
+  // A feed can repeat a quote from before the candle.
+  const quoteIsLater = quote && quoted &&
+    quote.timestamp > get(quoteTimeAtCandleAtom) && quoted.time >= get(timeAtom);
+  return quoteIsLater ? quoted : { price: get(priceAtom), time: get(timeAtom) };
+}
+
+const tradePriceAtoms = new Map<string, Atom<number>>();
+
+/** The price a simulator order of this symbol gets now; 0 without one. */
+export function tradePriceAtom(symbol: string): Atom<number> {
+  const cached = tradePriceAtoms.get(symbol);
+  if (cached) return cached;
+  const selected = atom((get) => latestMark(get, symbol)?.price ?? 0);
+  tradePriceAtoms.set(symbol, selected);
+  return selected;
 }
 
 function noPriceToast(symbol: string) {
@@ -138,7 +152,9 @@ export const livePositionSymbolsAtom = atom((get) => {
 /** Feed the latest candle of the chart: its price is the mark for new orders. */
 export const setTradeMarketAtom = atom(
   null,
-  (_get, set, payload: { symbol: string; candle: Candle }) => {
+  (get, set, payload: { symbol: string; candle: Candle }) => {
+    const quote = get(marketQuoteAtom(positionMarket(payload.symbol)));
+    set(quoteTimeAtCandleAtom, quote?.timestamp ?? 0);
     set(tradeSymbolAtom, payload.symbol);
     set(priceAtom, payload.candle.close);
     set(timeAtom, payload.candle.time);

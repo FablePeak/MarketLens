@@ -180,6 +180,35 @@ test("a market order never takes the price of the symbol shown before", () => {
   assert.equal(closed.closeTime, closed.openTime, "never before the entry");
 });
 
+test("without a chart the price is the last quote, also in a quiet market", () => {
+  publish();
+  const quiet = (seconds: number) => Date.now() - 5 * 60_000 + seconds * 1000;
+  const barTime = Math.floor(quiet(0) / 1000);
+  const shown = () => store.get(trade.tradePriceAtom("NZDUSD"));
+  const order = { symbol: "NZDUSD", side: "long", type: "market", riskPct: 1, quantity: 1 } as const;
+
+  quote("NZDUSD", 60, quiet(0));
+  tick(candle(barTime, 60), "NZDUSD");
+  assert.equal(shown(), 60);
+
+  // The chart leaves the page, its last candle stays. The quotes go on, then nothing for minutes.
+  quote("NZDUSD", 61, quiet(10));
+  assert.equal(shown(), 61);
+  store.set(trade.placeOrderAtom, order);
+  assert.equal(store.get(trade.positionsAtom)[0].entry, 61);
+  quote("NZDUSD", 63, quiet(20));
+  store.set(trade.closePositionAtom, { id: store.get(trade.positionsAtom)[0].id });
+  assert.equal(store.get(trade.positionsAtom)[0].realizedPnl, 2);
+
+  // A chart that goes on without quotes is newer; a repeated quote from before its bar is not.
+  tick(candle(barTime + 60, 64), "NZDUSD");
+  assert.equal(shown(), 64);
+  quote("NZDUSD", 62, quiet(30));
+  assert.equal(shown(), 64);
+  tick(candle(barTime, 90_000), "BTCUSDT");
+  assert.equal(shown(), 62, "the candle of another symbol is no price");
+});
+
 test("positions follow the live quotes of their own symbol", () => {
   publish(position("a", { symbol: "USDJPY", stopLoss: 95 }), position("b"));
   assert.equal(store.get(trade.livePositionSymbolsAtom), "EURUSD,USDJPY");

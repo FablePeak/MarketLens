@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   priceAtom,
+  tradePriceAtom,
   equityAtom,
   placeOrderAtom,
   closeAllAtom,
@@ -94,7 +95,9 @@ export function OrderTicket({
   variant?: "desktop" | "mobile" | "workspace";
 }) {
   const symbol = useAtomValue(symbolAtom);
+  // Only MT5 sizing without a quote falls back to the chart's price.
   const price = useAtomValue(priceAtom);
+  const paperPrice = useAtomValue(tradePriceAtom(symbol));
   const equity = useAtomValue(equityAtom);
   const orderPrefill = useAtomValue(orderPrefillAtom);
   const place = useSetAtom(placeOrderAtom);
@@ -112,7 +115,7 @@ export function OrderTicket({
   const isolatedReplay = Boolean(useReplayClientProjection().snapshot);
   const replayMode = replayTrading.active && executionMode === "simulator";
   const replayPreparing = isolatedReplay && !replayMode;
-  const simulatorPrice = replayMode ? replayTrading.price : price;
+  const simulatorPrice = replayMode ? replayTrading.price : paperPrice;
   const simulatorEquity = replayMode
     ? replayTrading.account?.equity ?? equity
     : equity;
@@ -433,13 +436,9 @@ export function OrderTicket({
   }, []);
 
   const liveMode = executionMode === "mt5";
-  // The simulator price follows the chart feed; before the chart has painted
-  // (Trade workspace opened first) the shared quote is the only live price.
-  const displayPrice =
-    simulatorPrice > 0 || replayMode ? simulatorPrice : quote?.last ?? 0;
-  const hasPrice = displayPrice > 0;
-  const bidPrice = replayMode ? displayPrice : quote?.bid ?? displayPrice;
-  const askPrice = replayMode ? displayPrice : quote?.ask ?? displayPrice;
+  const hasPrice = simulatorPrice > 0;
+  const bidPrice = replayMode ? simulatorPrice : quote?.bid ?? simulatorPrice;
+  const askPrice = replayMode ? simulatorPrice : quote?.ask ?? simulatorPrice;
   const spread =
     !replayMode && quote?.bid != null && quote?.ask != null
       ? Math.max(0, quote.ask - quote.bid)
@@ -506,7 +505,7 @@ export function OrderTicket({
         </div>
         <div className="shrink-0 text-right">
           <div className="tabular text-base font-semibold leading-5">
-            {hasPrice ? fmtPrice(displayPrice, prec) : "—"}
+            {hasPrice ? fmtPrice(simulatorPrice, prec) : "—"}
           </div>
           {changePct != null && Number.isFinite(changePct) && (
             <div
@@ -553,7 +552,7 @@ export function OrderTicket({
               label="Entry price"
               value={entry}
               onChange={setEntry}
-              placeholder={hasPrice ? fmtPrice(displayPrice, prec) : undefined}
+              placeholder={hasPrice ? fmtPrice(simulatorPrice, prec) : undefined}
             />
           )}
           <div className="grid grid-cols-2 gap-2">

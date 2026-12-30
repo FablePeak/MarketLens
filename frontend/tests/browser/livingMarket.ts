@@ -43,7 +43,8 @@ export class LivingMarket {
     this.tickedUntil = now;
   }
 
-  private price(symbol: string, seconds: number) {
+  /** The bid at that second. */
+  price(symbol: string, seconds: number) {
     const base = symbol.startsWith("GBP") ? 1.27 : symbol.startsWith("USDJPY") ? 156 : 1.08;
     return Number((base + 0.002 * Math.sin(seconds / 5000) + 0.0006 * Math.sin(seconds / 330) + 0.0002 * Math.sin(seconds / 47)).toFixed(5));
   }
