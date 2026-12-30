@@ -14,7 +14,9 @@ Last updated: 2026-12-30.
 After the deploy of `7a006431` the web showed balance, "demo" and EA 1.28, but the account ended in "Degraded" with `MANAGED_WORKER_SESSION_REQUEST_REJECTED` (18:38).
 
 - Deployed by the user with `9aa5294a`. Seen on the web at 22:29: "Ready", no error, the same login for the whole look; EA 1.28 reports 292 symbols, 223 of them can be traded, `AUDJPYm` too.
-- **Not checked**: a login while orders are open. The broker had none any more at 22:29. An order for `AUDJPYm` was not placed.
+- An `AUDJPYm` market order from the web was filled at 22:34 with its stop loss and take profit; position, profit and equity follow on the web.
+- **Not checked**: a login while orders are open. The broker had none at 22:29. The next deploy that restarts the worker while a position is open will show it.
+- After a reload the page is in "Sim" mode, so an order goes to the simulator until "MT5" is chosen again. The lot field takes over the calculated size when it is switched to "Manual".
 - Cause, from the code: MT5 writes 0.0 for a price that does not exist. The account had a pending limit order, whose stop limit price is 0.0, and the table wants "nothing" or more than 0, so the
   gateway refused the pending orders and the login failed. The gateway's own error was not read.
 - The next fault of this kind is fixed too: a market order in the trade history may have the price 0 (migration 0046), and its current price may be 0.

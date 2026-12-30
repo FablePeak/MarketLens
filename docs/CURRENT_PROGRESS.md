@@ -12,7 +12,7 @@ MT5 worker installed on the production host, its first Demo account is Ready, of
 ## Completed features
 
 - Managed MT5 orders (2026-12-30): EA 1.28 reports every symbol that can be traded with a price younger than 15 s; the web shows balance, equity and why an order was rejected.
-  On production, with the fix for a login with open orders (migration 0046).
+  On production, with the fix for a login with open orders (migration 0046); an `AUDJPYm` order from the web was filled.
 - Position drawings of MT5 trades (2026-12-30): a closed trade stays "CLOSED" on the chart. Page only.
 - Managed MT5 readiness (2026-12-30): the EA keeps its session when the worker reports the login, so an account can get from "Synchronizing" to "Ready". On production, seen with a real
   Demo account.
