@@ -4,6 +4,11 @@ All notable changes to the MarketLens. Dates are UTC.
 
 ## [Unreleased]
 
+### Fix - A closed MT5 trade stays closed on the chart (2026-12-30)
+
+- The position drawing of a closed trade went back to "PENDING" with the next read of the account. It stays "CLOSED".
+- Files Modified: `positionDrawingLink.ts` and its test.
+
 ### Fix - A managed MT5 account with open orders logs in again (2026-12-30)
 
 - MT5's 0.0 for a price that does not exist is no longer sent as a price. A pending limit order made every login fail with `MANAGED_WORKER_SESSION_REQUEST_REJECTED`.

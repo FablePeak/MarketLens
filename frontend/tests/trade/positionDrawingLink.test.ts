@@ -96,3 +96,43 @@ test("a filled outcome is not marked closed before its first position snapshot",
 
   assert.equal(result?.execution.status, "running");
 });
+
+test("a drawing stays closed after its position is gone", () => {
+  let current: Parameters<typeof reconcilePositionDrawingExecution>[0]["execution"] = {
+    ...execution,
+    status: "running",
+    brokerOrderId: "501",
+    brokerPositionId: "501",
+    updatedAt: 240,
+  };
+  // The state is read every few seconds and the order's outcome stays "accepted".
+  for (let read = 0; read < 3; read += 1) {
+    current =
+      reconcilePositionDrawingExecution({
+        execution: current,
+        accountId: "mt5_account",
+        outcomes: [outcome],
+        pendingOrders: [],
+        positions: [],
+      })?.execution ?? current;
+    assert.equal(current.status, "closed");
+  }
+});
+
+test("a drawing that was wrongly saved as pending gets closed", () => {
+  const result = reconcilePositionDrawingExecution({
+    execution: {
+      ...execution,
+      status: "pending",
+      brokerOrderId: "501",
+      brokerPositionId: "501",
+      updatedAt: 240,
+    },
+    accountId: "mt5_account",
+    outcomes: [outcome],
+    pendingOrders: [],
+    positions: [],
+  });
+
+  assert.equal(result?.execution.status, "closed");
+});

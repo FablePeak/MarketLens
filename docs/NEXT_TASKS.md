@@ -4,8 +4,10 @@ Last updated: 2026-12-30.
 
 ## Immediate (P0)
 
-- Managed MT5 worker (2026-12-30), user: on the production host run `git pull`, then `.\run-backend-production.ps1` (migration 0046, the account logs in again). Check that it gets
-  "Ready" with its open orders, then place 0.01 lot `AUDJPYm` with a stop loss on the Demo account. - Low
+- Managed MT5 worker (2026-12-30), user: place 0.01 lot `AUDJPYm` with a stop loss on the Demo account. - Low
+- Managed MT5 installer (2026-12-30): it compares the adapter only, not `phase4_snapshots.py`, which the adapter loads. After a deploy that changes only that file, the worker
+  keeps the old code until its next login. - Low
+- Position drawing of an MT5 order that was filled and closed while no page was open (2026-12-30): it still says "PENDING". The outcome's deal id says that it was filled. - Low
 - MT5 accounts (2026-12-30): pass free margin, margin and leverage from the EA to the web; it shows "—" for them, for users' own MT5s too. - Low
 - Managed MT5 and a deploy that changes only the gateway (2026-12-30): the worker keeps running with its login. That is right as long as the old session stays valid; if an account hangs after
   such a deploy, disconnect and reconnect it on the web. - Low

@@ -2,12 +2,19 @@
 
 Last updated: 2026-12-30.
 
-## A managed MT5 account with an open pending order could not log in again; fixed, waits for a deploy (2026-12-30)
+## The label of a closed MT5 trade on the chart went back to "PENDING"; fixed, page only (2026-12-30)
+
+- Seen on production: the broker had no position and no order any more, the position drawing still said "PENDING #<ticket>".
+- Cause: the drawing became "closed" when its position was gone, and the next read (every few seconds) found the order's old outcome "accepted" and made it "pending" again.
+  A drawing that had a position now stays closed, also one that was saved wrongly (`positionDrawingLink.ts`, two tests).
+- Not covered: an order that was filled and closed while no page was open has no position in its drawing, so it still says "PENDING". A closed trade still says "Open PnL".
+
+## A managed MT5 account with an open pending order could not log in again; fixed and deployed (2026-12-30)
 
 After the deploy of `7a006431` the web showed balance, "demo" and EA 1.28, but the account ended in "Degraded" with `MANAGED_WORKER_SESSION_REQUEST_REJECTED` (18:38).
 
-- **Next, by the user, on the production host**: `git pull`, `.\run-backend-production.ps1` (it also runs migration 0046). The worker is installed again and logs in again; the account should get
-  "Ready" with its open orders. Then check that `AUDJPYm` can be ordered.
+- Deployed by the user with `9aa5294a`. Seen on the web at 22:29: "Ready", no error, the same login for the whole look; EA 1.28 reports 292 symbols, 223 of them can be traded, `AUDJPYm` too.
+- **Not checked**: a login while orders are open. The broker had none any more at 22:29. An order for `AUDJPYm` was not placed.
 - Cause, from the code: MT5 writes 0.0 for a price that does not exist. The account had a pending limit order, whose stop limit price is 0.0, and the table wants "nothing" or more than 0, so the
   gateway refused the pending orders and the login failed. The gateway's own error was not read.
 - The next fault of this kind is fixed too: a market order in the trade history may have the price 0 (migration 0046), and its current price may be 0.
@@ -19,7 +26,7 @@ After the deploy of `7a006431` the web showed balance, "demo" and EA 1.28, but t
 
 With `a0728a24` on production the account got "Ready" 10 seconds after its login (seen on the web, 18:24). The first orders failed, later ones were filled.
 
-- Deployed by the user with `7a006431`: the balance is right and the EA reports 1.28. Whether every symbol arrives was not seen, because the login failed soon after (section above).
+- Deployed by the user with `7a006431`: the balance is right and the EA reports 1.28. Every symbol arrived with the next deploy (section above).
 - `AUDJPYm`: "MT5 symbol info missing". The EA reports the symbols of the Market Watch, and nobody fills the Market Watch of an MT5 that the worker runs (91 symbols, without AUDJPY).
   The EA of a managed account now shows every symbol that can be traded, up to 640.
 - An order with a stop loss needs a price younger than 15 s, but the EA sent 32 symbols every 10 s: with 91 symbols each one was too old half of the time. This also concerned users'
@@ -30,7 +37,7 @@ With `a0728a24` on production the account got "Ready" 10 seconds after its login
   earlier by MT5's own check, for a reason nobody saw. EA 1.28 passes on what MT5 says instead of "OrderCheck failed before broker submission".
 - The web showed $0.00 and a return of -100%: the API did not pass on what the EA reports. It now passes mode, currency, balance, equity and EA version; the mobile page shows no return for MT5.
   Free margin, margin level and leverage are not passed on yet: the page shows "—" (free margin said $0.00). The account's label says "Demo", not "Live".
-- **Not checked**: EA 1.28 in a running MT5 (compiled without warnings, its timing calculated only).
+- EA 1.28 runs in the MT5 of the managed account (section above). How old its prices get was calculated only.
 
 ## A managed MT5 account stayed on "Synchronizing"; fixed and deployed (2026-12-30)
 

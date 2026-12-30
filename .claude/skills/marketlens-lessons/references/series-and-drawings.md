@@ -1259,3 +1259,9 @@ Key files: `frontend/src/components/chart/PriceChart.tsx`,
 - Do: give the loop its own `destroyed` flag instead of clearing every ref to it, and ask `isChartRemoved` before reading the chart
   in a frame. A number of errors that fits a time window (27 frames = 450 ms) points at the loop, not at the caller.
 - Where: `CanvasRenderer.ts`, `chartLifecycle.ts`, `tests/drawing/canvasRendererCache.test.ts`. Added: 2026-12-23.
+
+### A state that is worked out again on every poll must keep its end state
+- Symptom: the broker had closed the trade, the position drawing said "PENDING #<ticket>".
+- Cause: "closed" was reached only from "running". The next poll started from "closed", fell through to the order's outcome, which stays "accepted" for ever, and got "pending".
+- Do: feed the result of a reconcile function back into it in the test, several times with the same input; an end state must come out unchanged.
+- Where: `services/execution/positionDrawingLink.ts`, `tests/trade/positionDrawingLink.test.ts`. Added: 2026-12-30.

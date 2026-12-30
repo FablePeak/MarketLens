@@ -60,9 +60,10 @@ export function reconcilePositionDrawingExecution(input: {
   } else if (latest?.status === "cancelled") {
     status = "closed";
   } else if (
-    execution.status === "running" &&
+    execution.status === "closed" ||
     execution.brokerPositionId != null
   ) {
+    // It had a position. The order's outcome stays "accepted" after the close.
     status = "closed";
   } else if (
     latest &&
