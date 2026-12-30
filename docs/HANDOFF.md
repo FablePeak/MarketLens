@@ -15,7 +15,9 @@ After the deploy of `7a006431` the web showed balance, "demo" and EA 1.28, but t
 
 - Deployed by the user with `9aa5294a`. Seen on the web at 22:29: "Ready", no error, the same login for the whole look; EA 1.28 reports 292 symbols, 223 of them can be traded, `AUDJPYm` too.
 - An `AUDJPYm` market order from the web was filled at 22:34 with its stop loss and take profit; position, profit and equity follow on the web.
-- **Not checked**: a login while orders are open. The broker had none at 22:29. The next deploy that restarts the worker while a position is open will show it.
+- A login with an open position works, seen on production at 22:37: "Disconnect terminal", then "Reconnect with stored credentials"; "Ready" after 14 s with the same position, stop loss and
+  take profit, prices no older than about 10 s, no error for the minute after it.
+- **Not checked on production**: a login while a pending (limit or stop) order is open, which was the case that failed. Only the database test in CI covers it.
 - After a reload the page is in "Sim" mode, so an order goes to the simulator until "MT5" is chosen again. The lot field takes over the calculated size when it is switched to "Manual".
 - Cause, from the code: MT5 writes 0.0 for a price that does not exist. The account had a pending limit order, whose stop limit price is 0.0, and the table wants "nothing" or more than 0, so the
   gateway refused the pending orders and the login failed. The gateway's own error was not read.
