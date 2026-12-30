@@ -51,15 +51,135 @@ function Resolve-GoPath {
   throw "Go SDK not found. Install Go and rerun this script."
 }
 
-# The ring and aws-lc-sys crates contain C code, so Rust for MSVC also needs Microsoft's cl.exe.
-function Test-MsvcCompiler {
-  if (Get-Command cl.exe -ErrorAction SilentlyContinue) { return $true }
-  $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-  if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) { return $false }
-  foreach ($installation in @(& $vswhere -all -products * -property installationPath)) {
-    if (Get-Item -Path (Join-Path $installation "VC\Tools\MSVC\*\bin\Hostx64\x64\cl.exe") -ErrorAction SilentlyContinue) { return $true }
+# Runs a script block with these environment variables, then puts the old ones back.
+function Invoke-WithEnvironment {
+  param(
+    [Parameter(Mandatory = $true)][hashtable]$Environment,
+    [Parameter(Mandatory = $true)][scriptblock]$Script
+  )
+  $previous = @{}
+  foreach ($name in $Environment.Keys) {
+    $previous[$name] = [Environment]::GetEnvironmentVariable($name)
+    [Environment]::SetEnvironmentVariable($name, $Environment[$name])
   }
-  return $false
+  try {
+    & $Script
+  } finally {
+    foreach ($name in $previous.Keys) {
+      # Not SetEnvironmentVariable with $null: PowerShell 7 would leave an empty variable behind.
+      if ($null -eq $previous[$name]) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+      else { [Environment]::SetEnvironmentVariable($name, $previous[$name]) }
+    }
+  }
+}
+
+function New-BuildCheckFolder {
+  return (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("marketlens-build-" + [guid]::NewGuid().ToString("N")))).FullName
+}
+
+# What Microsoft's own vcvars64.bat sets for one version of the C++ tools.
+function Get-MsvcEnvironment {
+  param(
+    [Parameter(Mandatory = $true)][string]$Installation,
+    [Parameter(Mandatory = $true)][string]$Version
+  )
+  $folder = New-BuildCheckFolder
+  try {
+    $batch = Join-Path $folder "environment.cmd"
+    # Values left by another Visual Studio window or a stale setting would win over the ones asked for.
+    Set-Content -LiteralPath $batch -Encoding ASCII -Value @'
+@echo off
+for /f "delims==" %%v in ('set VSCMD_ 2^>nul') do set "%%v="
+for /f "delims==" %%v in ('set __VSCMD_ 2^>nul') do set "%%v="
+for %%v in (INCLUDE EXTERNAL_INCLUDE LIB LIBPATH VCINSTALLDIR VCToolsInstallDir VCToolsVersion VSINSTALLDIR WindowsSdkDir WindowsSDKVersion UniversalCRTSdkDir UCRTVersion) do set "%%v="
+set "VSCMD_SKIP_SENDTELEMETRY=1"
+call "%MARKETLENS_VCVARS%" -vcvars_ver=%MARKETLENS_VC_VERSION% > "%~dp0vcvars.txt" 2>&1
+set > "%~dp0environment.txt"
+'@
+    Invoke-WithEnvironment -Environment @{
+      MARKETLENS_VCVARS = Join-Path $Installation "VC\Auxiliary\Build\vcvars64.bat"
+      MARKETLENS_VC_VERSION = $Version
+    } -Script { & cmd.exe /u /d /c $batch | Out-Null }
+    $environment = @{}
+    foreach ($line in Get-Content -LiteralPath (Join-Path $folder "environment.txt") -Encoding Unicode) {
+      $name, $value = $line.Split("=", 2)
+      if (-not $name -or -not $value -or $name -like "MARKETLENS_VC*" -or $name -eq "PROMPT") { continue }
+      if ([Environment]::GetEnvironmentVariable($name) -cne $value) { $environment[$name] = $value }
+    }
+    return $environment
+  } finally {
+    Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+
+# Compiles and links a small Windows program. Returns "" or the reason why that failed.
+function Test-MsvcEnvironment {
+  param([Parameter(Mandatory = $true)][hashtable]$Environment)
+  $folder = New-BuildCheckFolder
+  try {
+    Set-Content -LiteralPath (Join-Path $folder "check.c") -Encoding ASCII -Value @'
+#include <stdio.h>
+#include <windows.h>
+int main(void) { printf("%lu", GetCurrentProcessId()); return 0; }
+'@
+    Push-Location -LiteralPath $folder
+    try {
+      Invoke-WithEnvironment -Environment $Environment -Script {
+        & cmd.exe /d /c "cl.exe /nologo check.c /link /out:check.exe > output.txt 2>&1"
+      }
+    } finally {
+      Pop-Location
+    }
+    if (Test-Path -LiteralPath (Join-Path $folder "check.exe") -PathType Leaf) { return "" }
+    if ($Environment.Count -gt 0 -and -not $Environment["WindowsSDKVersion"]) { return "the Windows SDK is missing" }
+    $output = @(Get-Content -LiteralPath (Join-Path $folder "output.txt") -ErrorAction SilentlyContinue | Where-Object { $_.Trim() })
+    return "a test program does not compile: " + (($output | Select-Object -Last 2) -join " ")
+  } finally {
+    Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+
+function Get-VisualStudioInstallations {
+  $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+  if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) { return @() }
+  $found = (& $vswhere -all -products * -sort -format json | Out-String) | ConvertFrom-Json
+  return @($found | ForEach-Object { [pscustomobject]@{ Path = $_.installationPath; Product = $_.productId } })
+}
+
+# The ring and aws-lc-sys crates contain C code, so Rust for MSVC also needs Microsoft's C++ tools
+# and the Windows SDK. Rust reports any missing part as "cl.exe not found", also when cl.exe is
+# there. So do not look for files: load Microsoft's environment, compile something, build in it.
+function Resolve-MsvcToolchain {
+  $problems = @()
+  $installations = @(Get-VisualStudioInstallations)
+  foreach ($installation in $installations) {
+    $versions = @(Get-Item -Path (Join-Path $installation.Path "VC\Tools\MSVC\*\bin\Hostx64\x64\cl.exe") -ErrorAction SilentlyContinue |
+      ForEach-Object { $_.Directory.Parent.Parent.Parent.Name } | Sort-Object -Descending { [version]$_ })
+    if ($versions.Count -eq 0) { $problems += "$($installation.Path): the C++ tools are missing" }
+    foreach ($version in $versions) {
+      $environment = Get-MsvcEnvironment -Installation $installation.Path -Version $version
+      $problem = Test-MsvcEnvironment -Environment $environment
+      if (-not $problem) { return @{ Environment = $environment; Name = "Microsoft C++ $version"; Error = "" } }
+      $problems += "$($installation.Path), C++ tools ${version}: $problem"
+    }
+  }
+  if ((Get-Command cl.exe -ErrorAction SilentlyContinue) -and -not (Test-MsvcEnvironment -Environment @{})) {
+    return @{ Environment = @{}; Name = "cl.exe of this window"; Error = "" }
+  }
+
+  if ($installations.Count -gt 0) {
+    $workload = if ($installations[0].Product -like "*.BuildTools") { "VCTools" } else { "NativeDesktop" }
+    $setup = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\setup.exe"
+    $install = "Start-Process -Wait -Verb RunAs '$setup' 'modify --installPath `"$($installations[0].Path)`" " +
+      "--add Microsoft.VisualStudio.Workload.$workload --includeRecommended --passive --norestart'"
+  } else {
+    $problems += "Visual Studio Build Tools are not installed"
+    $install = "winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --force --override " +
+      "`"--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended`""
+  }
+  return @{ Environment = @{}; Name = ""; Error = ("Rust on this computer needs Microsoft's C++ compiler, and that does not work here:`n  " +
+      ($problems -join "`n  ") + "`n`nInstall the missing parts once (several GB, asks for administrator rights), " +
+      "then run this again:`n`n$install`n") }
 }
 
 function Get-CargoHost {
@@ -77,16 +197,17 @@ function Resolve-RustToolchain {
   $cargo = Get-Command cargo.exe -ErrorAction SilentlyContinue
   if (-not $cargo) { $cargo = Get-Command cargo -ErrorAction SilentlyContinue }
   if ($cargo -and $cargo.Source -ne $portableCargo) {
-    if ((Get-CargoHost $cargo.Source) -notlike "*-msvc" -or (Test-MsvcCompiler)) {
-      return @{ Path = $cargo.Source; Prefix = @() }
+    if ((Get-CargoHost $cargo.Source) -notlike "*-msvc") {
+      return @{ Path = $cargo.Source; Prefix = @(); Environment = @{}; Compiler = "no Microsoft C++ needed" }
+    }
+    $msvc = Resolve-MsvcToolchain
+    if (-not $msvc.Error) {
+      return @{ Path = $cargo.Source; Prefix = @(); Environment = $msvc.Environment; Compiler = $msvc.Name }
     }
     if (-not $hasPortable) {
-      throw ("Rust on this computer needs Microsoft's C++ compiler (cl.exe), which is not installed. " +
-        "Install it once (several GB, asks for administrator rights), open a new PowerShell and run this again:`n`n" +
-        "winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --force --override " +
-        "`"--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended`"`n")
+      throw $msvc.Error
     }
-    Write-Host "No Microsoft C++ compiler here; using the Rust toolchain in .tools." -ForegroundColor Yellow
+    Write-Host "No working Microsoft C++ compiler here; using the Rust toolchain in .tools." -ForegroundColor Yellow
   }
   if (-not $hasPortable) {
     throw "Rust Cargo was not found. Install stable Rust or provision the repository toolchain."
@@ -100,7 +221,7 @@ function Resolve-RustToolchain {
   if ($llvmBin) {
     $env:PATH = "$llvmBin;$($env:CARGO_HOME)\bin;$env:PATH"
   }
-  return @{ Path = $portableCargo; Prefix = @("+stable-x86_64-pc-windows-gnu") }
+  return @{ Path = $portableCargo; Prefix = @("+stable-x86_64-pc-windows-gnu"); Environment = @{}; Compiler = "llvm-mingw" }
 }
 
 # Before anything is installed or built: a missing compiler should not show up after minutes.
@@ -109,7 +230,7 @@ $rust = Resolve-RustToolchain
 $cargoPath = $rust.Path
 $cargoPrefix = $rust.Prefix
 if ($CheckToolchain) {
-  Write-Host "This computer can compile the backend (Go: $goPath, Rust: $cargoPath $cargoPrefix)." -ForegroundColor Green
+  Write-Host "This computer can compile the backend (Go: $goPath, Rust: $cargoPath $cargoPrefix, C: $($rust.Compiler))." -ForegroundColor Green
   return
 }
 
@@ -178,7 +299,9 @@ try {
 }
 
 Write-Host "Building Rust execution gateway and managed worker..." -ForegroundColor Cyan
-& $cargoPath @cargoPrefix build --manifest-path $executionManifest --workspace --locked --release
+Invoke-WithEnvironment -Environment $rust.Environment -Script {
+  & $cargoPath @cargoPrefix build --manifest-path $executionManifest --workspace --locked --release
+}
 if ($LASTEXITCODE -ne 0) { throw "Rust execution gateway build failed (exit $LASTEXITCODE)." }
 if (-not (Test-Path -LiteralPath $builtGateway -PathType Leaf)) {
   throw "Rust build did not produce backend\execution\target\release\execution-gateway.exe."

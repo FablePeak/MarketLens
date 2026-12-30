@@ -155,8 +155,11 @@
 - Do: instrument those APIs in the page before blaming app code; only a recorded call with a
   stack is a page write. Added: 2026-12-09.
 
-### Check compilers before the first step a user can see
-- Symptom: a setup on the production host opened MT5 windows for a minute, then failed in the Rust build with "failed to find tool cl.exe".
-- Cause: `ring` and `aws-lc-sys` compile C. Rust for MSVC on the PATH is taken before the toolchain in `.tools`, also when no C++ compiler is installed.
-- Do: `build-production.ps1 -CheckToolchain` first in any script that ends in a build; let the message carry the exact install command.
-- Where: `build-production.ps1` `Resolve-RustToolchain`, `Test-MsvcCompiler`. Added: 2026-12-30.
+### Check a compiler by compiling, before the first step a user can see
+- Symptom: a setup on the production host opened MT5 windows for a minute, then failed in the Rust build with "failed to find tool cl.exe". The check added for it found
+  `cl.exe` on disk, said all is well, and the build failed again.
+- Cause: `ring` and `aws-lc-sys` compile C through cc-rs, which gives up on the whole installation when the Windows SDK or the default toolset version is missing, or when stale
+  `VCINSTALLDIR`/`VCToolsVersion` variables are set, and calls all of it "cl.exe not found".
+- Do: load `vcvars64.bat -vcvars_ver=<version>`, compile and link a real program, and run cargo in that same environment. `VCToolsVersion=14.00.00000` reproduces the error on any PC.
+- Do: remove a variable with `Remove-Item Env:`; `[Environment]::SetEnvironmentVariable(name, $null)` leaves an empty one in PowerShell 7, and an empty `VCINSTALLDIR` breaks cc-rs too.
+- Where: `build-production.ps1` `Resolve-MsvcToolchain`, `Test-MsvcEnvironment`, `Invoke-WithEnvironment`. Added: 2026-12-30.

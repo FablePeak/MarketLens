@@ -25,8 +25,8 @@ No administrator is needed. It can be run again at any time. What it does:
 
 If step 4 stops with an error, steps 1 to 3 are done and need not be repeated: fix it and run `.\run-backend-production.ps1`.
 
-The build needs Go and Rust. Rust for MSVC also needs Microsoft's C++ compiler (`cl.exe`); `.\build-production.ps1 -CheckToolchain` says whether this
-computer has all of it and how to install what is missing. The setup asks this first.
+The build needs Go and Rust. Rust for MSVC also needs Microsoft's C++ tools and the Windows SDK. `.\build-production.ps1 -CheckToolchain` compiles a small test
+program with them and names what is missing and the command that installs it. The setup asks this first.
 
 ## Connect an account
 
