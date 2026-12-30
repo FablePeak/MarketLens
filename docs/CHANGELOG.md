@@ -4,6 +4,12 @@ All notable changes to the MarketLens. Dates are UTC.
 
 ## [Unreleased]
 
+### Fix - A managed MT5 account gets from "Synchronizing" to "Ready" (2026-12-30)
+
+- The report of a login no longer raises the account's revision. That locked the EA out, whose token and session carry the revision of the login.
+- The report of a synchronization no longer sets an account that is ready back to "Synchronizing".
+- Files Modified: `execution-gateway/src/{mt5_vm_control,mt5_vm_sync}.rs`.
+
 ### Fix - A managed MT5 account comes back after its session broke (2026-12-30)
 
 - A login in a new lease stops the MT5 of the old one instead of failing with `MANAGED_WORKER_LEASE_CONFLICT`; a slot whose cleanup failed is cleaned for the next login; an MT5 that

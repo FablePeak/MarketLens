@@ -968,7 +968,7 @@ async fn ingest_snapshot_route(
     })))
 }
 
-async fn ingest_snapshot(
+pub(super) async fn ingest_snapshot(
     state: &GatewayState,
     headers: &HeaderMap,
     request: SnapshotSubmission,

@@ -252,7 +252,7 @@ Last updated: 2026-12-30.
   details widget redesign. Signed-out lists live in memory only (lists are backend-owned).
   Long broker names (`XAUUSD247m`) truncate with an ellipsis at the default sidebar width, as
   TradingView does; widen the sidebar to see them.
-- Managed MT5 worker (2026-12-30): one account at a time, Demo only, no real broker login has worked yet. MT5 reaches only servers in its `servers.dat`; the worker takes the best
+- Managed MT5 worker (2026-12-30): one account at a time, Demo only, no account has been "Ready" with a real broker yet. MT5 reaches only servers in its `servers.dat`; the worker takes the best
   list of the MT5s on the host, so a rare broker must have been used once in one of them. Its MT5 does not update itself (that asks for
   administrator rights); when a broker wants a newer build, update the market-data MT5 and run `tools/Setup-ManagedMT5.ps1` again.
 - The worker runs only while its Windows user is signed in on the host (MT5 needs a desktop).

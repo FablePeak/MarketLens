@@ -2,14 +2,26 @@
 
 Last updated: 2026-12-30.
 
-## A managed MT5 account stuck on MANAGED_WORKER_LEASE_CONFLICT; fixed, waits for a deploy (2026-12-30)
+## A managed MT5 account stayed on "Synchronizing"; fixed, waits for a deploy (2026-12-30)
+
+After the deploy of `264f90cf` the account logged in and then stood on "Synchronizing" (seen on the web for more than 7 minutes, no new line in `worker.log`).
+
+- **Next, by the user, on the production host**: `git pull`, `.\run-backend-production.ps1`. The worker logs in again by itself; the account should say "Ready" after 2 to 3 minutes.
+- Cause, from the code: the gateway raised the account's revision when the worker reported the login. The EA's pairing token and session carry the revision of the login, so every request
+  of the EA was refused from then on, and a token comes only with a login. No managed account could ever get Ready. The revision now stays (bare metal), as it already did for the
+  synchronization.
+- The database test had hidden it: it gave the EA a second token after the login. A new test takes the way of a real login, with the EA pairing just before and just after the report.
+- If it still stands on "Synchronizing": the EA's lines are in MT5's Experts log of the slot (`MarketLensExecutionEA: ...`). `worker.log` does not know about the EA.
+- **Not checked**: Ready with a real broker account.
+
+## A managed MT5 account stuck on MANAGED_WORKER_LEASE_CONFLICT; fixed and deployed (2026-12-30)
 
 User, after the deploy of `15a23395`: the account's dialog said "MT5 did not get ready (MANAGED_WORKER_LEASE_CONFLICT)", and "Disconnect terminal" said "Could not disconnect".
 
-- **Next, by the user, on the production host**: `git pull`, `.\run-backend-production.ps1`. That also ends the stuck session; the worker then logs the account in by itself.
+- Deployed by the user with `264f90cf`; the account logged in after it. `worker.log` of the host: two `MT5_LOGIN_FAILED` (17:26, 17:27), then only `MANAGED_WORKER_LEASE_CONFLICT`.
 - The worker kept the MT5 of an ended lease and refused every new login of the account. A new lease now stops the old MT5 first, also when an earlier cleanup failed, and an MT5 whose
   heartbeat fails is stopped (at once, or after the 45 s of its lease if only the broker connection is gone). `worker.log` says "Heartbeat failed: <code>".
-- What broke the first session is not proven, `worker.log` of the host was not seen. Two faults that do it were found and reproduced in tests: about 50 closed trades within 7 days made
+- What broke the first session is not proven. Two faults that do it were found and reproduced in tests: about 50 closed trades within 7 days made
   the adapter's answer larger than its 64 KiB line, and the adapter ended (now 224 KiB, and a long history comes in pages); and after one successful synchronization every later login
   failed, because the worker's numbers began at 1 again and the gateway refuses a number it has seen (now they follow the clock).
 - "Could not disconnect": Disconnect and Remove shared the limit of 6 logins in 5 minutes. They no longer do, and the web adds the reason to a failed action.

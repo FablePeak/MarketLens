@@ -5,7 +5,9 @@ Last updated: 2026-12-30.
 ## Immediate (P0)
 
 - Managed MT5 worker (2026-12-30), user: on the production host run `git pull`, then `.\run-backend-production.ps1`, then look at the Demo account on the web: it logs in by itself. It would be the
-  first real broker login that works (the last try ended in `MANAGED_WORKER_LEASE_CONFLICT`, fixed since); the account's row on the web and `C:\ProgramData\MarketLens\mt5\worker\logs\worker.log` say why if it does not become Ready. - Low
+  first account that gets Ready (the last one logged in and stayed on "Synchronizing", fixed since); the account's row on the web and `C:\ProgramData\MarketLens\mt5\worker\logs\worker.log` say why if it does not become Ready. - Low
+- Managed MT5 account that stays on "Synchronizing" (2026-12-30): nothing says why, because only the EA knows. The gateway could name what is missing (EA not paired, trading not allowed,
+  a partial snapshot) after some minutes. - Low
 - Managed MT5 worker: only one account at a time (one slot). More slots: `$SlotId` in `Setup-ManagedMT5.ps1` and `New-MT5InstallInput`. After the first login works. - Medium
 - FXCM is down (2026-12-29 14:28 VN): its login server refuses connections. Look at `/api/v1/fxcm/history?symbol=EURUSD&timeframe=1m&limit=5&refresh=true`; if FXCM
   works again elsewhere (Trading Station) and the sidecar still cannot log in, test `www.fxcorporate.com` from the production computer. - Low

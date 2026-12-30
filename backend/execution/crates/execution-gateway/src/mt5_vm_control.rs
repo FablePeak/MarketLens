@@ -1267,15 +1267,23 @@ async fn apply_terminal_ack(
     }
     match command_kind {
         "provision_account" => {
+            // The EA pairs around this moment, with a token and then a session of the current revision.
+            // A new revision here would lock it out, and only another login gives it another token.
             let advanced = sqlx_core::query::query(
                 r#"
-                UPDATE execution_mt5_vm_accounts
+                UPDATE execution_mt5_vm_accounts account
                 SET connection_status = 'synchronizing',
-                    connection_revision = connection_revision + 1,
+                    connection_revision = CASE
+                      WHEN worker.worker_substrate = 'bare_metal'
+                        THEN account.connection_revision
+                      ELSE account.connection_revision + 1
+                    END,
                     last_error_code = NULL
-                WHERE user_id = $1 AND account_id = $2
-                  AND worker_id = $3 AND lease_generation = $4
-                  AND disconnect_requested_revision IS NULL
+                FROM execution_mt5_vm_workers worker
+                WHERE account.user_id = $1 AND account.account_id = $2
+                  AND account.worker_id = $3 AND account.lease_generation = $4
+                  AND worker.worker_id = account.worker_id
+                  AND account.disconnect_requested_revision IS NULL
                 "#,
             )
             .bind(user_id)
@@ -1320,11 +1328,14 @@ async fn apply_terminal_ack(
             // Phase 4 owns readiness. A lifecycle acknowledgement may prove
             // that the adapter ran, but it cannot claim synchronized account,
             // portfolio, and instrument evidence without the fenced snapshot
-            // transactions in mt5_vm_sync.
+            // transactions in mt5_vm_sync. Those come first and may have made it ready.
             sqlx_core::query::query(
                 r#"
                 UPDATE execution_mt5_vm_accounts account
-                SET connection_status = 'synchronizing',
+                SET connection_status = CASE
+                      WHEN account.connection_status = 'ready' THEN 'ready'
+                      ELSE 'synchronizing'
+                    END,
                     connection_revision = CASE
                       WHEN worker.worker_substrate = 'bare_metal'
                         THEN account.connection_revision
@@ -2543,62 +2554,11 @@ mod tests {
         .expect("renew the same fenced account lease");
         assert!(heartbeat.ok);
 
-        let current_assignment = sqlx_core::query::query(
-            "SELECT lease_generation, connection_revision \
-             FROM execution_mt5_vm_accounts WHERE user_id = $1 AND account_id = $2",
-        )
-        .bind(owner_id)
-        .bind(&account_id)
-        .fetch_one(database)
-        .await
-        .expect("reload the post-reconcile assignment fence");
-        let current_lease_generation = current_assignment
-            .try_get::<i64, _>("lease_generation")
-            .expect("decode post-reconcile lease generation")
-            as u64;
-        let current_connection_revision = current_assignment
-            .try_get::<i64, _>("connection_revision")
-            .expect("decode post-reconcile connection revision")
-            as u64;
-        let post_reconcile_pairing_token = random_token();
-        state
-            .insert_managed_pairing_token(
-                &post_reconcile_pairing_token,
-                &owner_id.to_string(),
-                Duration::from_secs(60),
-                ManagedEaPairingBinding {
-                    account_id: AccountId::new(account_id.clone()),
-                    worker_id: worker_id.clone(),
-                    worker_session_generation: hello.session_generation,
-                    lease_generation: current_lease_generation,
-                    connection_revision: current_connection_revision,
-                    slot_id: "slot-01".into(),
-                    terminal_pid: 42_424,
-                    gateway_origin: "http://127.0.0.1:8790".into(),
-                    masked_login_suffix: Some("4567".into()),
-                    identity_fingerprint: identity_fingerprint.to_vec(),
-                },
-            )
-            .await
-            .expect("issue a fresh EA bootstrap after provisioning and reconciliation");
-        let post_reconcile_session = state
-            .create_session(EaSessionRequest {
-                protocol_version: EXECUTION_PROTOCOL_VERSION,
-                pairing_token: post_reconcile_pairing_token,
-                agent_id: "managed-ea-agent-post-reconcile".into(),
-                runtime_binding: Some(EaManagedRuntimeBinding {
-                    slot_id: "slot-01".into(),
-                    terminal_pid: 42_424,
-                    gateway_origin: "http://127.0.0.1:8790".into(),
-                }),
-                account: managed_account_snapshot(broker_login, broker_server),
-            })
-            .await
-            .expect("pair a fresh EA session after provisioning and reconciliation");
+        // The EA has the session of its login and gets no other one.
         let mut post_reconcile_headers = HeaderMap::new();
         post_reconcile_headers.insert(
             axum::http::header::AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {}", post_reconcile_session.session_token))
+            HeaderValue::from_str(&format!("Bearer {}", replacement_session.session_token))
                 .expect("post-reconcile EA bearer header is valid"),
         );
 
@@ -2868,6 +2828,264 @@ mod tests {
         assert_eq!(worker_substrate(&hello), "bare_metal");
         hello.capacity += 1;
         assert!(validate_hello(&hello).is_err());
+    }
+
+    /// Whether the EA pairs just before or just after the worker reports the login is a matter of
+    /// milliseconds. The account must get ready in both cases, with the one token of that login.
+    #[tokio::test]
+    #[ignore = "needs MT5_MANAGED_TEST_DATABASE_URL, a migrated disposable PostgreSQL"]
+    async fn managed_database_an_account_gets_ready_with_the_ea_session_of_its_login() {
+        for pairs_before_the_report in [true, false] {
+            login_and_get_ready(pairs_before_the_report).await;
+        }
+    }
+
+    async fn login_and_get_ready(pairs_before_the_report: bool) {
+        let state = managed_database_state().await;
+        let database = database(&state).expect("production state has a database");
+        let owner_id = Uuid::new_v4();
+        let account_id = format!("account-{}", Uuid::new_v4().simple());
+        let worker_id = format!("worker-{}", Uuid::new_v4().simple());
+        let runtime_version = format!("test-{}", Uuid::new_v4().simple());
+        let broker_login = "81234567";
+        let broker_server = format!("Synthetic-Broker-{}", Uuid::new_v4().simple());
+        sqlx_core::query::query(
+            "INSERT INTO users (id, email, email_verified, display_name, status) \
+             VALUES ($1, $2, true, 'Managed ready owner', 'active')",
+        )
+        .bind(owner_id)
+        .bind(format!("managed-ready-{owner_id}@example.invalid"))
+        .execute(database)
+        .await
+        .expect("seed an owner");
+        sqlx_core::query::query(
+            r#"
+            INSERT INTO execution_accounts (
+              id, user_id, venue_kind, broker_code, external_account_ref, server,
+              label, mode, status, trade_allowed, secret_ref, connector_kind
+            ) VALUES (
+              $1, $2, 'metatrader5', 'mt5', $1, '', 'Synthetic managed account',
+              'unknown', 'connecting', false, $3, 'windows_vm'
+            )
+            "#,
+        )
+        .bind(&account_id)
+        .bind(owner_id)
+        .bind(format!("mt5-{}", Uuid::new_v4().simple()))
+        .execute(database)
+        .await
+        .expect("seed an execution account");
+        let identity_key = &state.inner.mt5_identity_key;
+        sqlx_core::query::query(
+            r#"
+            INSERT INTO execution_mt5_vm_accounts (
+              user_id, account_id, normalized_server, masked_login_suffix,
+              persistence_mode, connection_status, connection_revision,
+              identity_fingerprint, server_fingerprint, required_runtime_version
+            ) VALUES ($1, $2, '', '4567', 'managed', 'queued', 1, $3, $4, $5)
+            "#,
+        )
+        .bind(owner_id)
+        .bind(&account_id)
+        .bind(crate::mt5_identity_fingerprint(identity_key, broker_login, &broker_server).to_vec())
+        .bind(crate::mt5_server_fingerprint(identity_key, &broker_server).to_vec())
+        .bind(&runtime_version)
+        .execute(database)
+        .await
+        .expect("seed a managed account");
+        let mut bootstrap_headers = HeaderMap::new();
+        bootstrap_headers.insert(
+            "x-mt5-vm-bootstrap-token",
+            HeaderValue::from_static(MANAGED_DATABASE_BOOTSTRAP_TOKEN),
+        );
+        let Json(hello) = worker_hello(
+            State(state.clone()),
+            bootstrap_headers,
+            Json(WorkerHelloRequest {
+                worker_id: worker_id.clone(),
+                protocol_min: MT5_VM_CONTROL_PROTOCOL_VERSION,
+                protocol_max: MT5_VM_CONTROL_PROTOCOL_VERSION,
+                agent_version: "1.0.0".into(),
+                image_version: "test".into(),
+                runtime_version,
+                // Accounts that other tests left queued take a place on this worker too.
+                capacity: MT5_VM_MAX_SCHEDULED_TERMINALS,
+                region: "test-region".into(),
+                capabilities: ["installed_slots".to_owned(), "bare_metal".to_owned()]
+                    .into_iter()
+                    .collect(),
+            }),
+        )
+        .await
+        .expect("enroll a worker");
+        let worker = || worker_headers(&hello.session_token);
+        let next_command = |expected: WorkerCommandKind| {
+            let (state, headers) = (state.clone(), worker());
+            let request = WorkerPollRequest {
+                protocol_version: hello.protocol_version,
+                worker_id: worker_id.clone(),
+                session_generation: hello.session_generation,
+                max_commands: Some(MT5_VM_MAX_COMMANDS_PER_POLL),
+            };
+            let account_id = account_id.clone();
+            async move {
+                let Json(polled) = worker_poll(State(state), headers, Json(request))
+                    .await
+                    .expect("poll the worker's commands");
+                let command = polled
+                    .commands
+                    .into_iter()
+                    .find(|command| command.account_id == account_id)
+                    .expect("a command for the account");
+                assert_eq!(expected, command.kind);
+                command
+            }
+        };
+        let report = |command: &WorkerControlCommand, ack: WorkerCommandAckKind| {
+            let (state, headers) = (state.clone(), worker());
+            let request = WorkerCommandAckRequest {
+                protocol_version: hello.protocol_version,
+                worker_id: worker_id.clone(),
+                session_generation: hello.session_generation,
+                account_id: account_id.clone(),
+                lease_generation: command.lease_generation,
+                command_id: command.command_id.clone(),
+                ack,
+                result_json: None,
+                error_code: None,
+            };
+            async move {
+                let _ = worker_ack(State(state), headers, Json(request))
+                    .await
+                    .expect("report the command");
+            }
+        };
+        let status = || async {
+            sqlx_core::query::query(
+                "SELECT connection_status FROM execution_mt5_vm_accounts WHERE account_id = $1",
+            )
+            .bind(&account_id)
+            .fetch_one(database)
+            .await
+            .expect("load the account")
+            .try_get::<String, _>(0)
+            .expect("decode the status")
+        };
+
+        scheduler_tick(&state).await.expect("place the account");
+        let login = next_command(WorkerCommandKind::ProvisionAccount).await;
+        report(&login, WorkerCommandAckKind::Received).await;
+        let token = login
+            .ea_bootstrap_token
+            .clone()
+            .expect("the token of the login");
+        let payload: Value = serde_json::from_str(&login.payload_json).expect("login payload");
+        let runtime = EaManagedRuntimeBinding {
+            slot_id: "slot-01".into(),
+            terminal_pid: 42_424,
+            gateway_origin: "http://127.0.0.1:8790".into(),
+        };
+        let _ = worker_bind_ea_bootstrap(
+            State(state.clone()),
+            worker(),
+            Json(WorkerEaBootstrapBindRequest {
+                protocol_version: hello.protocol_version,
+                worker_id: worker_id.clone(),
+                session_generation: hello.session_generation,
+                account_id: account_id.clone(),
+                lease_generation: login.lease_generation,
+                connection_revision: payload["connectionRevision"].as_u64().expect("revision"),
+                pairing_token_sha256: lower_hex_32(&sha256(token.as_bytes())),
+                slot_id: runtime.slot_id.clone(),
+                terminal_pid: runtime.terminal_pid,
+                gateway_origin: runtime.gateway_origin.clone(),
+            }),
+        )
+        .await
+        .expect("bind the token to the running MT5");
+        let pair = || async {
+            state
+                .create_session(EaSessionRequest {
+                    protocol_version: EXECUTION_PROTOCOL_VERSION,
+                    pairing_token: token.clone(),
+                    agent_id: "managed-ea-agent".into(),
+                    runtime_binding: Some(runtime.clone()),
+                    account: managed_account_snapshot(broker_login, &broker_server),
+                })
+                .await
+                .expect("pair the EA with the token of the login")
+        };
+        let ea_session = if pairs_before_the_report {
+            let session = pair().await;
+            report(&login, WorkerCommandAckKind::Succeeded).await;
+            session
+        } else {
+            report(&login, WorkerCommandAckKind::Succeeded).await;
+            pair().await
+        };
+        let ea_headers = worker_headers(&ea_session.session_token);
+        let _ = poll_commands(State(state.clone()), ea_headers.clone())
+            .await
+            .expect("the EA's session outlives the report of the login");
+        assert_eq!("synchronizing", status().await);
+
+        let synchronize = next_command(WorkerCommandKind::ReconcileAccount).await;
+        report(&synchronize, WorkerCommandAckKind::Received).await;
+        for (family, data) in [
+            (
+                "account",
+                json!({"account": {
+                    "currency": "USD", "leverage": 100, "balance": "10000", "equity": "10000",
+                    "margin": "0", "freeMargin": "10000", "marginLevel": null,
+                    "marginMode": "hedging", "accountMode": "demo", "tradeAllowed": true,
+                    "observedServer": broker_server, "observedLoginSuffix": "4567"
+                }}),
+            ),
+            ("positions", json!({"positions": []})),
+            ("pending_orders", json!({"pending_orders": []})),
+            ("instruments", json!({"instruments": []})),
+        ] {
+            let snapshot = serde_json::from_value(json!({
+                "protocolVersion": hello.protocol_version,
+                "workerId": worker_id,
+                "sessionGeneration": hello.session_generation,
+                "accountId": account_id,
+                "leaseGeneration": synchronize.lease_generation,
+                "syncSequence": 1,
+                "observedAtMs": now_ms(),
+                "family": family,
+                "result": "complete",
+                "payload": {"kind": family, "data": data}
+            }))
+            .expect("a snapshot as the worker sends it");
+            crate::mt5_vm_sync::ingest_snapshot(&state, &worker(), snapshot)
+                .await
+                .expect("store the snapshot");
+        }
+        assert_eq!("ready", status().await);
+        report(&synchronize, WorkerCommandAckKind::Succeeded).await;
+        assert_eq!("ready", status().await);
+
+        // Getting ready raises the revision, and the EA's session goes along.
+        let _ = poll_commands(State(state.clone()), ea_headers.clone())
+            .await
+            .expect("the EA polls a ready account");
+        let _ = accept_events(
+            State(state.clone()),
+            ea_headers,
+            Json(EaEventBatch {
+                protocol_version: EXECUTION_PROTOCOL_VERSION,
+                account: managed_account_snapshot(broker_login, &broker_server),
+                instruments: Vec::new(),
+                positions: Vec::new(),
+                pending_orders: Vec::new(),
+                portfolio_snapshot_complete: true,
+                events: Vec::new(),
+            }),
+        )
+        .await
+        .expect("the EA reports a ready account");
+        assert_eq!("ready", status().await);
     }
 
     #[tokio::test]

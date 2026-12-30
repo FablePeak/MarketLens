@@ -1,6 +1,6 @@
 # Managed MT5 worker, its EA and its PowerShell setup
 
-Measured with MT5 build 6333 and 6410 on Windows 10, 2026-12-30. No broker login has worked yet.
+Measured with MT5 build 6333 and 6410 on Windows 10, 2026-12-30. A real broker login has worked; no account has been seen "Ready" yet.
 
 ### Open a named pipe from MQL5 in binary mode
 - Symptom: the EA never paired. The worker wrote the token, `FileSize` was right or two bytes short, `FileReadString` returned "" with error 0.
@@ -164,3 +164,11 @@ Measured with MT5 build 6333 and 6410 on Windows 10, 2026-12-30. No broker login
 - Symptom: "Could not disconnect" after a few tries to connect: HTTP 429.
 - Do: `connectorRateLimit` (6 in 5 minutes) is for logins only; disconnect and delete have `mutationRateLimit`. A `catch {}` with a fixed sentence hid the 429: show the reason.
 - Where: `mt5_connector_handler.go`, test `TestManagedMT5AccountCanBeDisconnectedAndRemovedAfterTooManyLogins`. Added: 2026-12-30.
+
+### Do not raise connection_revision while an EA may pair
+- Symptom: the account logged in and stayed on "Synchronizing" for ever; no error anywhere on the worker's side.
+- Cause: the EA's token and session carry the revision of the login, and `authenticate` and the readiness gate compare it with the account. The report of the login raised it by one, so
+  the EA was refused, and a new token comes only with a new login.
+- Do: raise the revision only for a new lease, a request of the user or an ended login; `execution_advance_mt5_managed_readiness` raises both together.
+- A test that hands out something production never hands out (here a second token after the login) hides such a fault: let the test live on what the real flow gives.
+- Where: `mt5_vm_control.rs` `apply_terminal_ack`, test `managed_database_an_account_gets_ready_with_the_ea_session_of_its_login`. Added: 2026-12-30.
