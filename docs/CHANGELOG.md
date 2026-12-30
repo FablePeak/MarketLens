@@ -4,6 +4,11 @@ All notable changes to the MarketLens. Dates are UTC.
 
 ## [Unreleased]
 
+### Test - The date range specs for symbols and sequences pass again (2026-12-30)
+
+- Both specs were wrong, the app was not. No app code changed.
+- Files Modified: `tests/browser/dateRangeSymbol.spec.ts`, `tests/browser/dateRangeSequence.spec.ts`.
+
 ### Feature - Managed MT5 accounts: the worker is back, with one setup command (2026-12-30)
 
 - `tools\Setup-ManagedMT5.ps1` prepares a host: its own MT5 for the worker, access to the gateway proven by a real request, settings, install. `run-backend-production.ps1` keeps it current.

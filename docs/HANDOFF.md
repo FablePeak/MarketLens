@@ -20,6 +20,15 @@ User: turn the managed MT5 worker on again and finish it. Code is done and pushe
 - Read `docs/MT5_BAREMETAL_MANAGED_EA_RUNBOOK.md` and `.claude/skills/marketlens-lessons/references/mt5-managed-worker.md` before touching it.
 - Checked: Rust workspace tests (253) and fmt, `test_managed_setup` (9), `test_baremetal_worker_install` (15), EA contract (5), adapter and snapshot tests, frontend types, EA release test.
 
+## The date range specs for symbols and sequences pass again (2026-12-30)
+
+Tests only.
+
+- `dateRangeSymbol`: the chart now opens on EURUSDm, the symbol the tests switch to. They pick AUDJPYm first, keep the read-ahead at rest away and check that no month of
+  EURUSDm was read before the switch. "pointing at a symbol" used to pass by clicking the symbol already on the chart.
+- `dateRangeSequence`: the limit of two older 1m pages holds per symbol. The chart's symbol reads one; the others were rows read ahead.
+- Checked on production: both specs three times (12 of 12), `dateRangeBurst` and `dateRangeIndicators` once. `dateRangeSlow` needs a local build and was not run.
+
 ## A wrong answer for the date ranges took the page down (2026-12-30)
 
 Seen once in a browser test: `ChartTimeToolbar` read `goTo.hotkey` of an answer without `goTo`. Page only.

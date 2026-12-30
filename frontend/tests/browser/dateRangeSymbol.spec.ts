@@ -16,6 +16,9 @@ async function openMonthly(page: Page) {
     await page.getByRole("option").filter({ hasText: symbol }).first().click();
     await expect(row(page, symbol)).toBeVisible();
   }
+  // The chart opens on EURUSDm, the symbol these tests switch to.
+  await row(page, symbols[2]).click();
+  await expect(page.getByTestId("current-price-marker")).toHaveAttribute("data-symbol", /AUDJPYM$/i);
   await chart.tab("All").click();
   await chart.ready("All");
   return chart;
@@ -74,6 +77,15 @@ test("a rapid symbol sweep keeps the last requested range, including a pending 1
   expect(wrongReads).toEqual([]);
 });
 
+/** The monthly bars asked for the symbol these tests switch to. */
+function monthlyReads(page: Page) {
+  const reads: string[] = [];
+  page.on("request", request => {
+    if (/\/history\?.*symbol=EURUSDm&.*timeframe=1M&/i.test(request.url())) reads.push(request.url());
+  });
+  return reads;
+}
+
 /** Leaves the All range with more months in view than a first window holds. */
 async function zoomTimeAxis(page: Page, chart: Awaited<ReturnType<typeof openMonthly>>) {
   const box = (await page.getByTestId("price-chart-root").boundingBox())!;
@@ -89,9 +101,13 @@ async function zoomTimeAxis(page: Page, chart: Awaited<ReturnType<typeof openMon
 
 test("after a manual time-axis zoom the next symbol waits for visible monthly history", async ({ page }) => {
   test.skip(target !== "build" && target !== "live", "Opt-in guest benchmark");
+  // At rest the page would read these months ahead, and nothing would be left to wait for.
+  await keepHandsMoving(page);
+  const reads = monthlyReads(page);
   const chart = await openMonthly(page);
   await zoomTimeAxis(page, chart);
-  const older = /\/history\?.*timeframe=1M&.*before=/;
+  expect(reads).toEqual([]);
+  const older = /\/history\?.*symbol=EURUSDm&.*timeframe=1M&.*before=/i;
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   await page.route(older, async route => {
@@ -118,10 +134,15 @@ test("after a manual time-axis zoom the next symbol waits for visible monthly hi
 
 test("pointing at a symbol reads as many bars as the wide view needs", async ({ page }) => {
   test.skip(target !== "build" && target !== "live", "Opt-in guest benchmark");
+  // At rest the page would read these months ahead, and nothing would be left to wait for.
+  await keepHandsMoving(page);
+  const reads = monthlyReads(page);
   const chart = await openMonthly(page);
   await zoomTimeAxis(page, chart);
+  expect(reads).toEqual([]);
   await row(page, symbols[0]).hover();
   await page.waitForTimeout(2_000);
+  expect(reads.length).toBeGreaterThan(0);
   // The click must find everything in memory: older bars are not answered any more.
   await page.route(/\/history\?.*timeframe=1M&.*before=/, () => {});
   await row(page, symbols[0]).click();

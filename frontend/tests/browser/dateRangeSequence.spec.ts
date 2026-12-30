@@ -9,12 +9,16 @@ test("date ranges retain a priced chart across interval changes", async ({ page 
   page.on("pageerror", error => errors.push(error.name));
   const anchors: string[] = [];
   let history = 0;
-  let minutePages = 0;
+  // Per symbol: the rows next to the chart's are read ahead on 1m too.
+  const minutePages: Record<string, number> = {};
   page.on("request", request => {
     const url = new URL(request.url());
     if (url.pathname.endsWith("/history")) {
       history++;
-      if (url.searchParams.get("timeframe") === "1m" && url.searchParams.has("before")) minutePages++;
+      if (url.searchParams.get("timeframe") === "1m" && url.searchParams.has("before")) {
+        const symbol = url.searchParams.get("symbol") ?? "";
+        minutePages[symbol] = (minutePages[symbol] ?? 0) + 1;
+      }
     }
   });
   page.on("response", async response => {
@@ -40,9 +44,10 @@ test("date ranges retain a priced chart across interval changes", async ({ page 
     expect(stats.delays).toHaveLength(presets.length);
     // One day fits in 1,440 minute bars. Even with the pan prefetch
     // margin it must not page back to the start of the monthly candle.
-    expect.soft(minutePages).toBeLessThanOrEqual(2);
+    expect.soft(Math.max(0, ...Object.values(minutePages))).toBeLessThanOrEqual(2);
     expect(stats.clicks).toEqual(presets);
-    history = minutePages = anchors.length = 0;
+    history = anchors.length = 0;
+    for (const symbol of Object.keys(minutePages)) delete minutePages[symbol];
   }
   await page.screenshot({ path: info.outputPath("date-range.png") });
   expect(errors).toEqual([]);

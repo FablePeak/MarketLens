@@ -459,6 +459,14 @@ Unit suites: `npm run test:*` (compiled by `tsconfig.test.json` into `.test-buil
   on the first symbol the server streams when no start symbol has a price.
 - Do: skip all of them in the request filter (`watchReads`, `dateRangePaging.spec.ts`). Added: 2026-12-22.
 
+### Put the chart on another symbol before a test that switches to one
+- Symptom: "the next symbol waits for its history" failed and "pointing at a symbol" passed, both without testing anything.
+- Cause: the chart opened on the very symbol they switch to. At rest its ranges are read ahead too, so the switch had nothing left to load,
+  and a request pattern without a symbol matched a neighbour's read.
+- Do: pick the start symbol, `keepHandsMoving`, name the symbol in every request pattern, and expect no read of the target before the
+  switch. A limit on pages holds per symbol, not for the whole watchlist.
+- Where: `dateRangeSymbol.spec.ts`, `dateRangeSequence.spec.ts`. Added: 2026-12-30.
+
 ### Do not let a machine stall pass for resting hands
 - Symptom: "a moving pointer holds that back" failed about one run in five with an extra read.
 - Cause: Playwright's moves stood still for 289-425 ms while the computer was busy; the app rightly took more
