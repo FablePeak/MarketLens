@@ -10,7 +10,7 @@ Seen once in a browser test: `ChartTimeToolbar` read `goTo.hotkey` of an answer 
 - `decodeTimeNavigationCatalog` now throws on anything else, and the toolbar's `catch` treats it as a failed request. Who sent that one answer is not known: its trace is
   gone; production's answer is complete and passes unchanged.
 - Tests: `tests/ui/timeNavigationCatalog.test.ts`, `tests/browser/timeNavigationCatalog.spec.ts` (the `{}` case crashes the old page).
-- Checked: 1,662 unit tests, types, lint, build. The date range browser specs were not run: no API on port 8080 at the time.
+- Checked: 1,662 unit tests, types, lint, build. On production (7e511d80, 2026-12-30): the new spec, `dateRangeHover`, `dateRangePaging` and `dateRangeViewport` pass.
 
 ## Simulator positions follow their own symbol (2026-12-30)
 
@@ -22,6 +22,8 @@ User: a BTCUSDT candle closes a EURUSD paper position; fix. Older than the re-re
 - The Trade workspace takes the chart off the page, so candles stop there: positions used to stand still, now their quotes go on.
 - `latestMark` (orders, closing by hand): live quote, else the chart's candle, else the last quote; none: a toast and no trade. Quotes older than 2 min fill nothing.
 - Tests: `tests/browser/simulatorSymbolSwitch.spec.ts` and four in `simPositions.test.ts`; the browser spec loses the position on the old code.
+- On production (7e511d80, 2026-12-30, anonymous, real prices): a BTCUSDT.P position with its stop at 20,000 stayed open on the chart of gold (3,556), its P/L went on there and in
+  the Trade workspace, and it closed at its own price. The new spec passes there too.
 
 ## Fewer re-renders from simulator positions and the alert store (2026-12-30)
 
@@ -33,7 +35,8 @@ subscribes. Three places were at fault, fixed without a new dependency. Page onl
 - `useAlertStore(selector)` subscribed to the whole store and ran the selector afterwards. It now compares the selector's result; the actions are one constant object.
   The `useXStore` hooks of the other stores still work the old way, but nothing calls them.
 - Fills were pushed into the array the previous state shared.
-- Tests: `tests/trade/simPositions.test.ts`, `tests/alerts/alertStoreSelector.test.ts` (they fail on the old code). Renders on the real page were not counted.
+- Tests: `tests/trade/simPositions.test.ts`, `tests/alerts/alertStoreSelector.test.ts` (they fail on the old code). On production with live BTC candles, 15 s:
+  `TradeLevels` 0 renders without a position, 47 with one. Alert selected and unselected three times: the widget rail (alert count) 0 renders, one when an alert is created.
 - Checked: 1,659 unit tests, types, lint, build, React Compiler report (0 without a cache), 26 browser tests of trade, alerts, tab return and mobile. One of them
   (`platformUi` "mobile owns navigation") failed once with two shards at the same time and passes alone, three times on this and on the old code. The rest of the browser suite was not run.
 

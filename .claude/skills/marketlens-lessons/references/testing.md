@@ -339,7 +339,9 @@ Unit suites: `npm run test:*` (compiled by `tsconfig.test.json` into `.test-buil
   first host element (`div#price-chart-root`, `canvas[data-drawing-canvas]`). Confirm the
   deploy first: Vercel status via `gh api repos/{owner}/{repo}/commits/<sha>/statuses`, then a
   string from the change in the loaded JS chunks (chart chunks load lazily: read responses).
-- Where: probe scripts kept outside the repo. Added: 2026-12-17.
+- A component that renders null has no host element: find it by a string literal in `Function.prototype.toString.call(fiber.type)` (`Replay SL` is `TradeLevels`).
+  Zero renders prove nothing alone: add a case where it must render (an open position). Earlier Vercel deployments ask for a login, so they are no baseline.
+- Where: probe scripts kept outside the repo. Added: 2026-12-17, sharpened 2026-12-30.
 
 ### Verify real visibility before timing a background tab
 - Symptom: bringing a second tab forward in an automated browser could leave the first document visible.
